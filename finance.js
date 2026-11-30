@@ -959,9 +959,11 @@ function finBindInvoices() {
         // 已連結流水的發票，使用者手動改了付款方式就以使用者選的為準，連結流水時不再自動改成轉帳／部分總額
         if (isPurchase && fields.payMethod !== (editing.payMethod || "") && (finInvoicePayments()[editing.id] || []).length) fields.payMethodManual = true;
         Object.assign(editing, fields);
+        const splitNote = finSyncSplitsFromInvoice(editing);
         finInvEndEdit();
         scrollToRowId = editing.id;   // 存檔後回到剛剛改的那一筆
         finSave();
+        if (splitNote) alert(splitNote);
         // 改了類別，連結的流水類別也要對齊（空的直接帶入，不同就問）
         if (categoryChanged && fields.category) {
           const linked = db.finance.ledger.filter(e => (e.allocations || []).some(a => a.invoiceId === editing.id));
@@ -1445,6 +1447,22 @@ function finBindReports() {
   };
 }
 
+// 發票登錄改了發票，對應到這張發票的流水拆分明細跟著改：類別、開立廠商、發票日期、號碼、憑證類別；
+// 金額也跟著改，但改了會讓拆分合計超過流水金額時就不改金額，回傳提醒文字
+function finSyncSplitsFromInvoice(inv) {
+  const notes = [];
+  db.finance.ledger.forEach(e => (e.splits || []).forEach(x => {
+    if (x.invoiceId !== inv.id) return;
+    Object.assign(x, { category: inv.category || x.category || "", vendor: inv.vendor || x.vendor || "", date: inv.date || x.date || "", number: inv.number || x.number, voucherType: inv.voucherType || x.voucherType });
+    if (x.amount !== inv.total) {
+      const others = (e.splits || []).filter(y => y !== x).reduce((s, y) => s + y.amount, 0) + (e.allocations || []).reduce((s, a) => s + a.amount, 0);
+      if (others + inv.total <= e.amount) Object.assign(x, { net: inv.amount, tax: inv.tax, amount: inv.total });
+      else notes.push(`${x.no || e.no}`);
+    }
+    x.name = typeof finSplitLabel === "function" ? finSplitLabel(x) : x.name;
+  }));
+  return notes.length ? `已同步更新拆分明細的類別等資料；但 ${notes.join("、")} 的金額如果改成發票的 ${finMoney(inv.total)}，拆分合計會超過流水金額，所以金額沒有改，請到流水帳的拆分明細確認。` : "";
+}
 // 從別頁跳到某張發票：發票登錄（或應收帳款）用號碼搜尋、清掉欄位篩選，展開那張並捲過去
 function finShowInvoice(id) {
   const inv = db.finance.invoices.find(i => i.id === id);

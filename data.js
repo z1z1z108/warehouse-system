@@ -244,6 +244,14 @@ function syncSplitLinks(f) {
       e.splitSeq = max;
     }
     const kind = e.type === "income" ? "sales" : "purchase";
+    // 一次性補正：之前在發票登錄改了類別，對應的拆分明細沒跟著改；以發票的類別、廠商、日期為準補一次
+    if (!f.splitSyncedV1) splits.forEach(x => {
+      const inv = x.invoiceId && invById[x.invoiceId];
+      if (!inv) return;
+      if (inv.category) x.category = inv.category;
+      if (inv.vendor && !x.vendor) x.vendor = inv.vendor;
+      if (inv.date && !x.date) x.date = inv.date;
+    });
     splits.forEach(x => {
       const k = finNormInvNo(x.number);
       const cur = x.invoiceId && invById[x.invoiceId];
@@ -253,6 +261,7 @@ function syncSplitLinks(f) {
       if (cands.length === 1) x.invoiceId = cands[0].id;
     });
   });
+  f.splitSyncedV1 = true;
 }
 // 發票的「支出單號」填了流水編號（例如 T10955），就自動連到那筆流水，不用手動核對。
 // 一筆匯款付很多張發票時，明細都記在發票登錄，流水帳只要一筆。

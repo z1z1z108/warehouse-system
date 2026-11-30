@@ -36,6 +36,9 @@
   /* 清單裡每個月開頭的小標題列 */
   .grid-table > tbody > tr.month-head > td { background-color: #e9edf2; color: #334155; border-top: 1px solid #cdd6e0; border-bottom: 1px solid #cdd6e0; border-right: 0; }
   .grid-table > tbody > tr.month-head > td .text-xs { color: #64748b; }
+  /* 有拆分的流水：每項明細一列，整組上下用較深的框線和別筆分開 */
+  .ledger-table > tbody > tr.group-first > td { border-top: 2px solid #c5cfdb; }
+  .ledger-table > tbody > tr.group-last > td { border-bottom: 2px solid #c5cfdb; }
   /* 發票號碼一列放兩個 */
   .led-inv-grid { display: grid; grid-template-columns: repeat(2, max-content); column-gap: 0.75rem; row-gap: 2px; }
   /* 正在編輯的那一列和下方展開的編輯區：淡米色，上下框線 */

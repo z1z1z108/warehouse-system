@@ -484,7 +484,7 @@ function finLedColValues(e, ctx, invById) {
   return {
     no: `${e.no || ""} ${finAccountName(e.accountId)}`,
     category: e.category || "（未分類）",
-    content: `${e.content || ""} ${e.ref || ""}`,
+    content: e.content || "",
     inv: [...(e.allocations || []).map(a => invById[a.invoiceId]?.number || ""), ...(e.splits || []).map(x => x.number || "")].join(" "),
     party: e.counterparty || "（未填）",
     recon: finReconStatus(e, ctx).label.replace(/：.*$/, ""),
@@ -723,24 +723,26 @@ function finRenderLedger() {
           <th class="px-3 py-2 sticky right-0 bg-slate-100"></th></tr>
       </thead>
       <tbody>
-        ${pageRows.map((e, n) => { const isEdit = finLedgerEditId === e.id; const rs = finReconStatus(e, ctx); const nums = (e.allocations || []).map(a => invById[a.invoiceId]?.number).filter(Boolean); const transfer = finIsTransfer(e); const splits = e.splits || []; const splitOpen = finLedgerExpanded.has(e.id);
+        ${pageRows.map((e, n) => { const isEdit = finLedgerEditId === e.id; const rs = finReconStatus(e, ctx); const nums = (e.allocations || []).map(a => invById[a.invoiceId]?.number).filter(Boolean); const transfer = finIsTransfer(e); const splits = e.splits || []; const splitOpen = true;   // 拆分明細一律直接列出，不用展開
           const lm = (e.date || "").slice(0, 7);
           const monthHead = lm && (n === 0 || (pageRows[n - 1].date || "").slice(0, 7) !== lm) ? finMonthHeadRow(lm, 14, [`${ledMonth[lm].n} 筆`, ledMonth[lm].out && `支出 ${finMoney(ledMonth[lm].out)}`, ledMonth[lm].inn && `收入 ${finMoney(ledMonth[lm].inn)}`].filter(Boolean).join("，")) : "";
+          const editRow = isEdit ? `<tr class="edit-row"><td colspan="14" class="px-4 py-4"><div class="inline-edit-box sticky left-0"><p class="font-semibold text-sm text-slate-700 mb-3">編輯流水：${finEsc(e.no) || finEsc(e.date)}</p>${finEntryEditFormHtml(e)}</div></td></tr>` : "";
+          // 有拆分的流水預設照帳戶紀錄的格式展開（合併格＋每項一列）；收起來時只顯示一列
+          if (splits.length && splitOpen && !transfer) return monthHead + finLedgerGroupHtml(e, { rs, invById, showAccount: !f.account, isEdit, signed }) + editRow;
           return monthHead + `
           <tr class="data-row ${!e.category && !transfer ? "row-warn" : ""} ${isEdit ? "row-editing" : ""}" data-row-id="${finEsc(e.id)}">
             <td class="px-3 py-2"><input type="checkbox" class="led-sel" data-id="${finEsc(e.id)}" ${finLedgerSel.has(e.id) ? "checked" : ""}/></td>
             <td class="px-3 py-2 whitespace-nowrap"><div class="font-mono">${finEsc(e.no) || `<span class="text-slate-300">-</span>`}</div>${f.account ? "" : `<div class="text-[11px] text-slate-400">${finEsc(finAccountName(e.accountId))}</div>`}</td>
             <td class="px-3 py-2 text-slate-500 whitespace-nowrap" title="${finEsc(e.date)}">${finEsc(finShortDate(e.date))}</td>
-            <td class="px-3 py-2">${transfer ? `<span class="text-slate-500">${finEsc(e.category)}</span>` : `<select class="led-cat-input border rounded-lg px-2 py-1 text-sm w-40 ${e.category ? "" : "border-amber-300"}" data-id="${finEsc(e.id)}" aria-label="類別">${finCategoryOptions(e.type, e.category)}</select>`}${splits.length ? `<button type="button" data-id="${finEsc(e.id)}" class="led-split-toggle block text-xs text-blue-600 mt-1" aria-expanded="${splitOpen}"><span class="led-split-chevron">${splitOpen ? "▾" : "▸"}</span> 拆分 ${splits.length} 筆</button>` : ""}</td>
+            <td class="px-3 py-2">${transfer ? `<span class="text-slate-500">${finEsc(e.category)}</span>` : `<select class="led-cat-input border rounded-lg px-2 py-1 text-sm w-40 ${e.category ? "" : "border-amber-300"}" data-id="${finEsc(e.id)}" aria-label="類別">${finCategoryOptions(e.type, e.category)}</select>`}</td>
             <td class="px-3 py-2">
               ${e.content ? `<div>${finEsc(e.content)}</div>` : ""}
-              ${e.ref ? `<div class="text-xs text-slate-400">${finEsc(e.ref)}</div>` : ""}
             </td>
             <td class="px-3 py-2">
               <div class="led-inv-grid">
               ${(e.allocations || []).filter(a => invById[a.invoiceId]).map(a => `
                 <div class="flex items-center gap-1 whitespace-nowrap">
-                  <button type="button" data-id="${finEsc(e.id)}" class="led-recon-btn text-left font-mono ${a.auto ? "text-blue-600" : "text-slate-500"} hover:underline" title="${a.auto ? "系統自動核對" : "手動連結"}（${finMoney(a.amount)}），點了開啟核對">${finEsc(invById[a.invoiceId].number) || "（無號碼）"}</button>
+                  <button type="button" data-id="${finEsc(e.id)}" class="led-recon-btn text-left font-mono ${a.auto ? "text-blue-600" : "text-slate-500"} hover:underline" title="${a.auto ? "系統自動核對" : "手動連結"}（${finMoney(a.amount)}），點了開啟核對">${finEsc(invById[a.invoiceId].number) || /* 沒有號碼的收據／其他憑證：顯示憑證類別和品項，看得出是哪一張 */ `<span class="font-sans">${finEsc(invById[a.invoiceId].voucherType || "無號碼")}：${finEsc(String(((invById[a.invoiceId].items || [])[0] || {}).name || invById[a.invoiceId].category || "").slice(0, 12))}</span>`}</button>
                   <button type="button" data-id="${finEsc(e.id)}" data-inv="${finEsc(a.invoiceId)}" class="led-inv-unlink text-slate-300 hover:text-rose-500 px-1" title="取消連結這張發票" aria-label="取消連結發票 ${finEsc(invById[a.invoiceId].number)}">✕</button>
                 </div>`).join("")}
               ${/* 拆分明細裡的發票號碼也列在這裡，拆分收起來時也看得到；對應到發票登錄的用藍字，點了到發票登錄看那張 */
@@ -776,8 +778,7 @@ function finRenderLedger() {
               <button data-id="${finEsc(e.id)}" class="led-del-btn text-rose-500 hover:underline text-xs">刪除</button>
             </td>
           </tr>
-          ${splits.length ? finSplitRowsHtml(e, splitOpen) : ""}
-          ${isEdit ? `<tr class="edit-row"><td colspan="14" class="px-4 py-4"><div class="inline-edit-box sticky left-0"><p class="font-semibold text-sm text-slate-700 mb-3">編輯流水：${finEsc(e.no) || finEsc(e.date)}</p>${finEntryEditFormHtml(e)}</div></td></tr>` : ""}`; }).join("") || `<tr><td colspan="14" class="px-4 py-8 text-center text-slate-400">沒有符合條件的流水</td></tr>`}
+          ${editRow}`; }).join("") || `<tr><td colspan="14" class="px-4 py-8 text-center text-slate-400">沒有符合條件的流水</td></tr>`}
       </tbody>
       ${rows.length ? `
       <tfoot class="bg-slate-50 border-t-2 font-semibold">
@@ -1108,15 +1109,6 @@ function finBindLedger() {
   document.querySelectorAll(".led-split-btn").forEach(b => { b.onclick = () => { finSplitDraft = null; navigateTo({ page: "fin-entry-split", finEntryId: b.dataset.id }); }; });
   // 拆分明細裡對應到的發票：到發票登錄（銷項到應收帳款）只列出那張發票並展開
   document.querySelectorAll(".sp-inv-link").forEach(b => { b.onclick = () => finShowInvoice(b.dataset.inv); });
-  document.querySelectorAll(".led-split-toggle").forEach(b => {
-    b.onclick = () => {
-      const open = !finLedgerExpanded.has(b.dataset.id);
-      if (open) finLedgerExpanded.add(b.dataset.id); else finLedgerExpanded.delete(b.dataset.id);
-      document.querySelectorAll(`tr[data-split-of="${CSS.escape(b.dataset.id)}"]`).forEach(tr => tr.classList.toggle("hidden", !open));
-      b.querySelector(".led-split-chevron").textContent = open ? "▾" : "▸";
-      b.setAttribute("aria-expanded", String(open));
-    };
-  });
   // 編輯：在清單那一列下方展開表單（再按一次收起）
   document.querySelectorAll(".led-edit-btn").forEach(b => { b.onclick = () => {
     finLedgerEditId = finLedgerEditId === b.dataset.id ? "" : b.dataset.id;
@@ -1164,7 +1156,6 @@ function finEntryEditFormHtml(e) {
     </div>
     <div class="mb-3"><label class="text-xs text-slate-500">備註</label><input id="ee-note" value="${finEsc(e.note)}" class="w-full border rounded-lg px-3 py-2 text-sm mt-1"/></div>
     <div class="text-xs text-slate-500 mb-4 space-y-1">
-      ${e.ref ? `<p>銀行摘要：${finEsc(e.ref)}</p>` : ""}
       <p>來源：${e.source === "import" ? "匯入對帳單" : "手動輸入"}　｜　核對狀態：${finReconBadge(rs)}${finEntryAllocated(e) ? `　已分配 ${finMoney(finEntryAllocated(e))}` : ""}</p>
     </div>
     <button id="ee-save-btn" class="bg-slate-800 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-slate-700">儲存</button>
@@ -1548,7 +1539,15 @@ function finBindEntrySplit() {
     }
     const sum = splits.reduce((s, x) => s + x.amount, 0);
     if (sum + allocated > e.amount) return fail(`拆分合計 ${finMoney(sum)}${allocated ? ` 加上已核對發票 ${finMoney(allocated)}` : ""} 超過這筆流水的金額 ${finMoney(e.amount)}`);
+    const prevSplits = e.splits || [];
     if (splits.length) { e.splits = splits; finLedgerExpanded.add(e.id); } else delete e.splits;
+    // 已經對應到發票登錄的拆分明細，這次自己改了類別，發票的類別也跟著改，兩邊保持一致
+    splits.forEach(x => {
+      const before = prevSplits.find(o => o.id && o.id === x.id);
+      if (!before || !before.invoiceId || before.category === x.category || !x.category) return;
+      const inv = db.finance.invoices.find(i => i.id === x.invoiceId);
+      if (inv && finNormInvNo(inv.number) === finNormInvNo(x.number)) inv.category = x.category;
+    });
     vendorsToRemember.forEach(finRememberVendor);
     saveDB(db);
     finSplitDraft = null;
@@ -2392,4 +2391,83 @@ function finApplyRenumber(plan) {
   });
   f.noCounters = f.noCounters || {};
   f.noCounters[plan.counterKey] = Math.max(f.noCounters[plan.counterKey] || 0, plan.last);
+}
+
+// ============================================================
+// 有拆分的流水：照公司原本帳戶紀錄的樣子排（匯款編號、日期、收款方等欄位合併成一格，每一項明細一列）
+// ============================================================
+// 明細列包含：拆分明細、直接核對的發票、還沒交代的金額（未拆分）；每列有自己的類別、內容、發票號碼、金額（對齊銷項欄）
+function finLedgerGroupHtml(e, o) {
+  const { rs, invById, showAccount, isEdit, signed } = o;
+  const splits = e.splits || [];
+  const allocs = (e.allocations || []).filter(a => invById[a.invoiceId]);
+  const rest = e.amount - finEntryAllocated(e) - finEntrySplitTotal(e);
+  const items = [
+    ...splits.map(x => ({ kind: "split", x })),
+    ...allocs.map(a => ({ kind: "alloc", a, inv: invById[a.invoiceId] })),
+    ...(rest > 0 ? [{ kind: "rest", amount: rest }] : []),
+  ];
+  const n = items.length;
+  const dash = `<span class="text-slate-300">-</span>`;
+  const amountCells = amt => e.type === "expense"
+    ? `<td class="px-3 py-1.5 text-right font-semibold whitespace-nowrap text-rose-600">${finMoney(amt)}</td><td class="px-3 py-1.5"></td><td class="px-3 py-1.5"></td>`
+    : `<td class="px-3 py-1.5"></td><td class="px-3 py-1.5 text-right font-semibold whitespace-nowrap text-emerald-600">${finMoney(amt)}</td><td class="px-3 py-1.5"></td>`;
+  const invInput = () => rs.code === "nomatch" || rs.code === "loan" ? "" :
+    `<input class="led-inv-input border rounded px-2 py-1 text-sm w-full font-mono" list="${e.type === "income" ? "led-inv-sales" : "led-inv-purchase"}" data-id="${finEsc(e.id)}" autocomplete="off" aria-label="輸入發票號碼" placeholder="KEY 發票號碼後按 Enter"/>`
+    + `<button type="button" data-id="${finEsc(e.id)}" class="led-noinv-btn block text-xs text-slate-500 hover:text-slate-800 hover:underline mt-1 whitespace-nowrap">沒有發票？</button>`;
+  const detail = it => {
+    if (it.kind === "split") {
+      const x = it.x, r = finSplitToRow(x);
+      const payee = r.payee && r.payee !== e.counterparty ? `<div class="text-xs text-slate-400">收款：${finEsc(r.payee)}</div>` : "";
+      return `
+        <td class="px-3 py-1.5 whitespace-nowrap">${finEsc(r.category || e.category) || "未分類"}</td>
+        <td class="px-3 py-1.5">${finEsc(r.item) || dash}${r.vendor ? `<div class="text-xs text-slate-400">${finEsc(r.vendor)}</div>` : ""}${payee}</td>
+        <td class="px-3 py-1.5 whitespace-nowrap font-mono">${finSplitInvCell(x, r)}</td>
+        ${amountCells(x.amount)}` + SPLIT + `<td class="px-3 py-1.5 text-slate-500">${finEsc(r.note)}</td>`;
+    }
+    if (it.kind === "alloc") {
+      const inv = it.inv, a = it.a;
+      const items = (inv.items || []).map(t => t.name).filter(Boolean).join("、");
+      return `
+        <td class="px-3 py-1.5 whitespace-nowrap">${finEsc(inv.category || e.category) || "未分類"}</td>
+        <td class="px-3 py-1.5">${finEsc(items) || dash}${inv.vendor ? `<div class="text-xs text-slate-400">${finEsc(inv.vendor)}</div>` : ""}</td>
+        <td class="px-3 py-1.5 whitespace-nowrap"><div class="flex items-center gap-1">
+          <button type="button" data-id="${finEsc(e.id)}" class="led-recon-btn text-left font-mono ${a.auto ? "text-blue-600" : "text-slate-500"} hover:underline" title="${a.auto ? "系統自動核對" : "手動連結"}（${finMoney(a.amount)}），點了開啟核對">${finEsc(inv.number) || `<span class="font-sans">${finEsc(inv.voucherType || "無號碼")}</span>`}</button>
+          <button type="button" data-id="${finEsc(e.id)}" data-inv="${finEsc(a.invoiceId)}" class="led-inv-unlink text-slate-300 hover:text-rose-500 px-1" title="取消連結這張發票" aria-label="取消連結發票">✕</button>
+        </div></td>
+        ${amountCells(a.amount)}` + SPLIT + `<td class="px-3 py-1.5 text-slate-500">${finEsc(inv.note || "")}</td>`;
+    }
+    return `
+        <td class="px-3 py-1.5"><select class="led-cat-input border rounded-lg px-2 py-1 text-sm w-40 ${e.category ? "" : "border-amber-300"}" data-id="${finEsc(e.id)}" aria-label="未拆分金額的類別">${finCategoryOptions(e.type, e.category)}</select></td>
+        <td class="px-3 py-1.5"><span class="text-amber-700">未拆分</span></td>
+        <td class="px-3 py-1.5">${invInput()}</td>
+        ${amountCells(it.amount)}` + SPLIT + `<td class="px-3 py-1.5"></td>`;
+  };
+  const SPLIT = "<!--fee-col-->";   // 每列明細在「手續費」欄前後切成兩段
+  // 每一項明細都是完整的一列，自己標清楚：編號（拆分是 T11031-1、發票是 T11031・發票、未拆分是 T11031・未拆分）、日期、收款方
+  const payeeOf = it => it.kind === "split" ? (finSplitToRow(it.x).payee || e.counterparty || "")
+    : it.kind === "alloc" ? (it.inv.payee || e.counterparty || "") : (e.counterparty || "");
+  const labelOf = it => it.kind === "split"
+    ? `<div class="font-mono">${finEsc(it.x.no || (e.no ? `${e.no}-${splits.indexOf(it.x) + 1}` : ""))}</div>`
+    : `<div class="font-mono">${finEsc(e.no) || dash}</div><div class="text-[11px] ${it.kind === "rest" ? "text-amber-700" : "text-slate-400"}">${it.kind === "rest" ? "未拆分" : "核對發票"}</div>`;
+  return items.map((it, i) => {
+    const first = i === 0;
+    const cls = `data-row group-row ${first ? "group-first" : ""} ${i === n - 1 ? "group-last" : ""} ${isEdit ? "row-editing" : ""}`;
+    const [partA, partB] = detail(it).split(SPLIT);
+    return `
+    <tr class="${cls}" ${first ? `data-row-id="${finEsc(e.id)}"` : ""}>
+      <td class="px-3 py-1.5">${first ? `<input type="checkbox" class="led-sel" data-id="${finEsc(e.id)}" ${finLedgerSel.has(e.id) ? "checked" : ""}/>` : ""}</td>
+      <td class="px-3 py-1.5 whitespace-nowrap">${labelOf(it)}${first ? `${showAccount ? `<div class="text-[11px] text-slate-400">${finEsc(finAccountName(e.accountId))}</div>` : ""}<div class="text-[11px] text-slate-500">整筆 ${n} 項，合計 ${finMoney(e.amount)}</div>` : ""}</td>
+      <td class="px-3 py-1.5 text-slate-500 whitespace-nowrap" title="${finEsc(e.date)}">${finEsc(finShortDate(e.date))}</td>
+      ${partA}
+      <td class="px-3 py-1.5 text-right text-slate-600">${first && e.fee ? finMoney(e.fee) : ""}</td>
+      ${partB}
+      <td class="px-3 py-1.5">${finEsc(payeeOf(it))}</td>
+      <td class="px-3 py-1.5">${first ? finReconBadge(rs) : ""}</td>
+      <td class="px-3 py-1.5 text-right whitespace-nowrap sticky right-0 bg-white border-l">${first ? `
+        <button data-id="${finEsc(e.id)}" class="led-recon-btn text-blue-600 hover:underline text-xs mr-2" title="連結發票或貸款">核對</button><button data-id="${finEsc(e.id)}" class="led-split-btn text-blue-600 hover:underline text-xs mr-2">拆分</button><button data-id="${finEsc(e.id)}" class="led-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button>
+        <button data-id="${finEsc(e.id)}" class="led-del-btn text-rose-500 hover:underline text-xs">刪除</button>` : ""}
+      </td>
+    </tr>`;
+  }).join("");
 }
