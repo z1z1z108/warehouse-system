@@ -59,7 +59,7 @@ const FIN_PAY_NONE = "不支出";
 const FIN_PAY_PARTIAL = "部分總額";   // 先付訂金等付不足額的情況；連結流水時由系統自動判定
 const FIN_PAY_METHODS = [FIN_PAY_UNPAID, "轉帳", FIN_PAY_CASH, "自動扣款", FIN_PAY_NONE, FIN_PAY_PARTIAL];
 function finInvNewDraft(kind) {
-  return { kind, date: "", clientId: "", taxType: "taxable", voucherType: FIN_VOUCHER_TYPES[0], number: "", vendor: "", category: "", project: "", payee: "", payMethod: kind === "purchase" ? FIN_PAY_UNPAID : "", payDate: "", expenseNo: "", note: "", tax: 0, taxTouched: false, items: [finInvBlankItem()] };
+  return { kind, date: "", clientId: "", customer: "", expectedDate: "", receivedDate: "", receivedAmount: "", taxType: "taxable", voucherType: FIN_VOUCHER_TYPES[0], number: "", vendor: "", category: "", project: "", payee: "", payMethod: kind === "purchase" ? FIN_PAY_UNPAID : "", payDate: "", expenseNo: "", note: "", tax: 0, taxTouched: false, items: [finInvBlankItem()] };
 }
 // 兩頁各自的草稿：在發票登錄填到一半，切到應收帳款不會被帶過去
 const finInvDrafts = { purchase: finInvNewDraft("purchase"), sales: finInvNewDraft("sales") };
@@ -87,6 +87,7 @@ function finInvStartEdit(id) {
   const items = (inv.items || []).map(it => ({ name: it.name || "", qty: String(it.qty), price: String(it.price) }));
   Object.assign(d, {
     editId: inv.id, kind: inv.kind, date: inv.date, clientId: inv.clientId || "", taxType: inv.taxType || "taxable",
+    customer: inv.kind === "sales" ? finCustomerName(inv).replace("（未填客戶）", "") : "", expectedDate: inv.expectedDate || "", receivedDate: inv.receivedDate || "", receivedAmount: inv.receivedAmount ? String(inv.receivedAmount) : "",
     voucherType: inv.voucherType || "", number: inv.number || "", vendor: inv.vendor || "", category: inv.category || "",
     project: inv.project || "", payee: inv.payee || "", payMethod: inv.payMethod || "", payDate: inv.payDate || "",
     expenseNo: inv.expenseNo || "", note: inv.note || "", tax: inv.tax, taxTouched: true, taxEdited: false,
@@ -131,7 +132,11 @@ function finDaysSince(iso) {
   return Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(y, m - 1, d)) / 86400000);
 }
 function finClients() { return db.clients.filter(c => c.id !== HOST_CLIENT_ID); }
-function finPartyName(inv) { return inv.kind === "sales" ? clientName(inv.clientId) : (inv.vendor || "-"); }
+// 銷項發票的客戶：直接打字填的客戶名稱（不綁定倉庫的客戶名單）；舊資料只有 clientId 的，用那個客戶的名稱
+function finCustomerName(inv) { return String(inv.customer || "").trim() || (inv.clientId ? clientName(inv.clientId) : "") || "（未填客戶）"; }
+// 應收帳款的客戶名稱：舊資料存的是客戶 id，新資料存的是名稱
+function finArLabel(key) { return db.clients.some(c => c.id === key) ? clientName(key) : key; }
+function finPartyName(inv) { return inv.kind === "sales" ? finCustomerName(inv) : (inv.vendor || "-"); }
 function finParseAmount(raw, allowZero) {
   const s = String(raw ?? "").trim();
   if (s === "") return null;
@@ -220,7 +225,8 @@ function finSettlement() {
       state = !inv.payMethod || inv.payMethod === FIN_PAY_UNPAID ? "open" : inv.payMethod === FIN_PAY_PARTIAL ? "partial" : "settled";
       p = state === "settled" ? inv.total : state === "partial" ? Math.min(ledgerPaid, inv.total) : 0;
     } else {
-      p = ledgerPaid;
+      // 銷項：已在流水帳核對到的收款為準；還沒核對時，用發票上自己填的「收款款項」
+      p = ledgerPaid > 0 ? ledgerPaid : Math.min(Number(inv.receivedAmount) || 0, inv.total);
       state = inv.total - p <= 0 ? "settled" : p > 0 ? "partial" : "open";
     }
     const outstanding = Math.max(0, inv.total - p);
@@ -234,12 +240,18 @@ function finSettlement() {
 
 // ---------- 應收帳款計算 ----------
 // 銷項發票未收 = 發票總額 − 已核對的流水；客戶入帳（流水帳有 clientId 的收入）還沒分配到發票的部分 = 待核對入帳。
+// 依「客戶名稱」分組（銷項發票上打的客戶，不綁定倉庫的客戶名單）；舊資料的 clientId 換成那個客戶的名稱
 function finComputeAR() {
   const invoiceInfo = finSettlement();
   const clients = {};
-  const ensure = cid => clients[cid] || (clients[cid] = { clientId: cid, invoices: [], receipts: [], invoiced: 0, received: 0, matched: 0, outstanding: 0, unmatched: 0, oldestUnpaidDate: "" });
-  db.finance.invoices.filter(i => i.kind === "sales" && i.clientId).forEach(i => ensure(i.clientId).invoices.push(i));
-  db.finance.ledger.filter(e => e.type === "income" && e.clientId).forEach(e => ensure(e.clientId).receipts.push(e));
+  const ensure = name => clients[name] || (clients[name] = { clientId: name, name, invoices: [], receipts: [], invoiced: 0, received: 0, matched: 0, outstanding: 0, unmatched: 0, oldestUnpaidDate: "" });
+  const invById = Object.fromEntries(db.finance.invoices.map(i => [i.id, i]));
+  db.finance.invoices.filter(i => i.kind === "sales").forEach(i => ensure(finCustomerName(i)).invoices.push(i));
+  db.finance.ledger.filter(e => e.type === "income" && !finIsTransfer(e)).forEach(e => {
+    const firstInv = (e.allocations || []).map(a => invById[a.invoiceId]).find(i => i && i.kind === "sales");
+    const name = String(e.customer || "").trim() || (e.clientId ? clientName(e.clientId) : "") || (firstInv ? finCustomerName(firstInv) : "");
+    if (name) ensure(name).receipts.push(e);
+  });
   Object.values(clients).forEach(c => {
     c.invoices.sort((a, b) => (a.date + a.number).localeCompare(b.date + b.number));
     c.invoices.forEach(inv => {
@@ -291,7 +303,7 @@ function financeTitle() {
     case "fin-loans": return "貸款管理";
     case "fin-loan-detail": return `${db.finance.loans.find(l => l.id === view.finLoanId)?.name || "貸款"}－扣款核對`;
     case "fin-ar": return "客戶應收帳款與請款";
-    case "fin-ar-detail": return `${clientName(view.finClientId)}－應收帳款`;
+    case "fin-ar-detail": return `${finArLabel(view.finClientId)}－應收帳款`;
     case "fin-reports": return "財務報表";
     default: return "財務會計";
   }
@@ -348,10 +360,13 @@ function finInvNewColFilter() {
 const finInvColFilters = { purchase: finInvNewColFilter(), sales: finInvNewColFilter() };
 // 清單排序：key 是欄位（和欄位篩選同名；金額欄是 amount／tax／total／paid），dir 是 asc 升冪、desc 降冪。預設日期升冪；兩頁各自記
 const finInvSort = { purchase: { key: "date", dir: "asc" }, sales: { key: "date", dir: "asc" } };
+// 銷項的收款日期：自己填的為準，沒填就用流水帳核對到的最後一筆收款日期
+function finInvReceivedDate(inv, list) { return inv.receivedDate || ((list || []).length ? list[list.length - 1].date : ""); }
 function finInvSortValue(i, key, st, pays) {
   const v = finInvColValues(i, st, pays);
   return { noQuery: v.no, date: i.date || "", numberQuery: i.number || "", categories: i.category || "", itemQuery: v.item, statuses: v.status,
-    parties: v.party, payees: i.payee || "", noteQuery: i.note || "", amount: i.amount, tax: i.tax, total: i.total, paid: st[i.id].paid }[key];
+    parties: v.party, payees: i.payee || "", noteQuery: i.note || "", amount: i.amount, tax: i.tax, total: i.total, paid: st[i.id].paid,
+    expected: i.expectedDate || "", received: finInvReceivedDate(i, pays[i.id]) }[key];
 }
 // 各欄要拿來篩選的值（清單型的值用 encodeURIComponent 當選項 id，名稱有 & 或引號也不會出錯）
 function finInvColValues(i, st, pays) {
@@ -622,10 +637,10 @@ function finRenderInvoices() {
   const inlineEdit = !!editing && rows.some(r => r.id === editing.id);
   const formFields = `
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
-      <div>
+      ${isSales ? "" : `<div>
         <label class="text-xs text-slate-500">類型</label>
-        <p class="mt-1 px-3 py-2 text-sm text-slate-700 bg-slate-50 border rounded-lg">${isSales ? "銷項（開給客戶）" : "進項（廠商開給我們）"}</p>
-      </div>
+        <p class="mt-1 px-3 py-2 text-sm text-slate-700 bg-slate-50 border rounded-lg">進項（廠商開給我們）</p>
+      </div>`}
       <div>
         <label class="text-xs text-slate-500">發票日期</label>
         <input id="inv-date" type="date" value="${d.date || todayISO()}" class="w-full border rounded-lg px-3 py-2 text-sm mt-1"/>
@@ -641,11 +656,23 @@ function finRenderInvoices() {
     </div>
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
       <div id="inv-client-wrap" class="${d.kind === "sales" ? "" : "hidden"}">
-        <label class="text-xs text-slate-500">客戶</label>
-        <select id="inv-client" class="w-full border rounded-lg px-3 py-2 text-sm mt-1">
-          ${clients.length ? clients.map(c => `<option value="${finEsc(c.id)}" ${c.id === d.clientId ? "selected" : ""}>${finEsc(c.name)}</option>`).join("") : `<option value="">尚無客戶</option>`}
-        </select>
+        <label class="text-xs text-slate-500" for="inv-customer">客戶（直接輸入）</label>
+        <input id="inv-customer" list="inv-customer-list" value="${finEsc(d.customer || "")}" autocomplete="off" class="w-full border rounded-lg px-3 py-2 text-sm mt-1" placeholder="例：美歐亞發展二號"/>
+        <datalist id="inv-customer-list">${[...new Set([...db.finance.invoices.filter(i => i.kind === "sales").map(finCustomerName), ...clients.map(c => c.name)].filter(x => x && x !== "（未填客戶）"))].map(v => `<option value="${finEsc(v)}"></option>`).join("")}</datalist>
       </div>
+      ${isSales ? `
+      <div>
+        <label class="text-xs text-slate-500" for="inv-expected">預計收款日</label>
+        <input id="inv-expected" type="date" value="${finEsc(d.expectedDate || "")}" class="w-full border rounded-lg px-3 py-2 text-sm mt-1"/>
+      </div>
+      <div>
+        <label class="text-xs text-slate-500" for="inv-received-date">收款日期</label>
+        <input id="inv-received-date" type="date" value="${finEsc(d.receivedDate || "")}" class="w-full border rounded-lg px-3 py-2 text-sm mt-1"/>
+      </div>
+      <div>
+        <label class="text-xs text-slate-500" for="inv-received-amount">收款款項</label>
+        <input id="inv-received-amount" type="number" min="0" step="1" value="${finEsc(d.receivedAmount || "")}" class="w-full border rounded-lg px-3 py-2 text-sm mt-1" placeholder="已收到的金額（流水帳核對後以流水為準）"/>
+      </div>` : ""}
       <div id="inv-vendor-wrap" class="relative ${d.kind === "purchase" ? "" : "hidden"}">
         <label for="inv-vendor" class="text-xs text-slate-500">開立公司（廠商，選填）</label>
         <input id="inv-vendor" value="${finEsc(d.vendor)}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="inv-vendor-menu" class="w-full border rounded-lg px-3 py-2 text-sm mt-1" placeholder="打關鍵字或從清單選擇"/>
@@ -781,7 +808,7 @@ function finRenderInvoices() {
   <div class="bg-white rounded-xl shadow-sm overflow-auto" style="${inlineEdit ? "" : "max-height: 75vh;"} ${String(colMenu.id || "").startsWith("finv:") ? "min-height: 340px;" : ""}">
     ${(() => {
       // 欄寬固定（px）：表格寬度不夠時整張可以左右捲，格子大小不會因內容忽大忽小
-      const w = [56, 120, 112, 150, 150, 230, 104, 90, 116, 104, 120, 190, ...(isSales ? [] : [120]), 170, 210];
+      const w = [56, 120, 112, 150, 150, 230, 104, 90, 116, ...(isSales ? [116, 116] : []), 104, 120, 190, ...(isSales ? [] : [120]), 170, 210];
       return `<table class="grid-table fixed-table w-full" style="min-width: ${w.reduce((s, x) => s + x, 0)}px"><colgroup>${w.map(x => `<col style="width:${x}px">`).join("")}</colgroup>`;
     })()}
       <thead class="text-slate-600 text-left">
@@ -792,7 +819,7 @@ function finRenderInvoices() {
           ${colTh("numberQuery", "發票號碼", "text", { value: colF.numberQuery })}
           ${colTh("categories", "類別", "list", { options: listOptions(v => v.category), selected: colF.categories })}
           ${colTh("itemQuery", "品項", "text", { value: colF.itemQuery })}
-          ${[["amount", "未稅"], ["tax", "稅額"], ["total", "含稅總額"], ["paid", "已核對"]].map(([k, l]) => renderSortHeader("finv", k, l, sortNow, `${stickyTh} text-right`)).join("")}
+          ${[["amount", "未稅"], ["tax", "稅額"], ["total", "含稅總額"], ...(isSales ? [["expected", "預計收款日"], ["received", "收款日期"]] : []), ["paid", isSales ? "收款款項" : "已核對"]].map(([k, l]) => renderSortHeader("finv", k, l, sortNow, `${stickyTh} ${k === "expected" || k === "received" ? "" : "text-right"}`)).join("")}
           ${colTh("statuses", "狀態", "list", { options: listOptions(v => v.status), selected: colF.statuses })}
           ${colTh("parties", isSales ? "客戶" : "廠商", "list", { options: listOptions(v => v.party), selected: colF.parties })}
           ${isSales ? "" : colTh("payees", "收款方", "list", { options: listOptions(v => v.payee), selected: colF.payees || (colF.payees = []) })}
@@ -803,7 +830,7 @@ function finRenderInvoices() {
       <tbody>
         ${rows.map((i, n) => { const open = finInvExpanded.has(i.id); const isEdit = inlineEdit && i.id === editing.id;
           const m = (i.date || "").slice(0, 7);
-          const head = byDate && m && (n === 0 || (rows[n - 1].date || "").slice(0, 7) !== m) ? finMonthHeadRow(m, isSales ? 14 : 15, `${monthSum[m].n} 張，含稅合計 ${finMoney(monthSum[m].total)}`) : "";
+          const head = byDate && m && (n === 0 || (rows[n - 1].date || "").slice(0, 7) !== m) ? finMonthHeadRow(m, isSales ? 16 : 15, `${monthSum[m].n} 張，含稅合計 ${finMoney(monthSum[m].total)}`) : "";
           return head + `
           <tr class="inv-row data-row ${n % 2 ? "row-alt" : ""} ${isEdit ? "row-editing" : ""} cursor-pointer" data-id="${finEsc(i.id)}" data-row-id="${finEsc(i.id)}">
             <td class="px-3 py-2 text-right text-xs text-slate-400">${n + 1}</td>
@@ -815,6 +842,7 @@ function finRenderInvoices() {
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.amount)}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.tax)}</td>
             <td class="px-3 py-2 text-right font-semibold whitespace-nowrap">${finMoney(i.total)}</td>
+            ${isSales ? `<td class="px-3 py-2 whitespace-nowrap ${i.expectedDate && i.expectedDate < todayISO() && st[i.id].outstanding > 0 ? "text-rose-600 font-semibold" : "text-slate-600"}" title="${i.expectedDate && i.expectedDate < todayISO() && st[i.id].outstanding > 0 ? "已過預計收款日還沒收齊" : ""}">${finEsc(i.expectedDate) || "-"}</td><td class="px-3 py-2 whitespace-nowrap text-slate-600">${finEsc(finInvReceivedDate(i, pays[i.id])) || "-"}</td>` : ""}
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(st[i.id].paid)}</td>
             <td class="px-3 py-2">${finStatusBadge(st[i.id].status)}</td>
             <td class="px-3 py-2">${finEsc(finPartyName(i))}</td>
@@ -823,14 +851,14 @@ function finRenderInvoices() {
             <td class="px-3 py-2 text-right whitespace-nowrap sticky right-0 bg-white border-l"><button type="button" class="inv-toggle text-xs text-blue-600 hover:underline mr-2" aria-expanded="${open}"><span class="inv-chevron">${open ? "▾" : "▸"}</span> 明細${(i.items || []).length ? `（${i.items.length}）` : ""}</button><button data-id="${finEsc(i.id)}" class="inv-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button><button data-id="${finEsc(i.id)}" class="inv-del-btn text-rose-500 hover:underline text-xs">刪除</button></td>
           </tr>
           <tr class="${open ? "" : "hidden"} detail-row">
-            <td colspan="${isSales ? 14 : 15}" class="px-4 py-3">${finInvDetailHtml(i, pays[i.id])}</td>
+            <td colspan="${isSales ? 16 : 15}" class="px-4 py-3">${finInvDetailHtml(i, pays[i.id])}</td>
           </tr>
-          ${isEdit ? `<tr class="edit-row"><td colspan="${isSales ? 14 : 15}" class="px-4 py-4">
+          ${isEdit ? `<tr class="edit-row"><td colspan="${isSales ? 16 : 15}" class="px-4 py-4">
             <div class="inline-edit-box sticky left-0">
               <p class="font-semibold text-sm text-slate-700 mb-3">編輯發票：${finEsc(editing.number) || "未填號碼"}</p>
               ${formFields}
             </div>
-          </td></tr>` : ""}`; }).join("") || `<tr><td colspan="${isSales ? 14 : 15}" class="px-4 py-8 text-center text-slate-400">${isSales ? "尚無銷項發票" : "尚無發票"}</td></tr>`}
+          </td></tr>` : ""}`; }).join("") || `<tr><td colspan="${isSales ? 16 : 15}" class="px-4 py-8 text-center text-slate-400">${isSales ? "尚無銷項發票" : "尚無發票"}</td></tr>`}
       </tbody>
     </table>
   </div>`;
@@ -887,7 +915,10 @@ function finBindInvoices() {
   });
   finBindVendorCombo($("inv-vendor"), $("inv-vendor-menu"), v => { d.vendor = v; });
 
-  $("inv-client").onchange = () => { finInvDraft.clientId = $("inv-client").value; };
+  // 銷項：客戶直接輸入；預計收款日、收款日期、收款款項
+  [["inv-customer", "customer"], ["inv-expected", "expectedDate"], ["inv-received-date", "receivedDate"], ["inv-received-amount", "receivedAmount"]].forEach(([id, key]) => {
+    if ($(id)) $(id).oninput = $(id).onchange = () => { finInvDraft[key] = $(id).value; };
+  });
   $("inv-date").onchange = () => { finInvDraft.date = $("inv-date").value; };
   $("inv-cancel-edit")?.addEventListener("click", () => { scrollToRowId = finInvDraft.editId; finInvEndEdit(); render(); });
   if ($("inv-form-toggle")) $("inv-form-toggle").onclick = () => {
@@ -906,11 +937,19 @@ function finBindInvoices() {
     const note = $("inv-note").value.trim();
     const fail = msg => showMsg("inv-msg", msg, true);
     if (!date) return fail("請選擇發票日期");
-    let clientId = "", vendor = "";
+    let clientId = "", vendor = "", customer = "", expectedDate = "", receivedDate = "", receivedAmount = 0;
     if (kind === "sales") {
       if (!number) return fail("銷項發票請輸入發票號碼");
-      clientId = $("inv-client").value;
-      if (!clientId) return fail("請選擇客戶（尚無客戶請先到「總覽」建立）");
+      customer = $("inv-customer").value.trim();
+      if (!customer) return fail("請輸入客戶名稱");
+      expectedDate = $("inv-expected")?.value || "";
+      receivedDate = $("inv-received-date")?.value || "";
+      const ra = String($("inv-received-amount")?.value || "").trim();
+      receivedAmount = ra === "" ? 0 : finParseAmount(ra, true);
+      if (receivedAmount === null) return fail("收款款項請輸入 0 或正整數");
+      // 舊資料綁定的客戶 id：名稱沒改就保留，改了就不再綁定
+      const old = db.finance.invoices.find(i => i.id === d.editId);
+      if (old && old.clientId && clientName(old.clientId) === customer) clientId = old.clientId;
     } else {
       vendor = finCanonicalVendor($("inv-vendor").value.trim());
     }
@@ -938,7 +977,6 @@ function finBindInvoices() {
         const hint = "請先到流水帳取消核對";
         if (kind !== editing.kind) return fail(`這張發票已連結流水，不能改類型。${hint}`);
         if (amount + tax < linked) return fail(`這張發票已連結流水 ${finMoney(linked)} 元，含稅總額不能比它少。${hint}`);
-        if (kind === "sales" && clientId !== editing.clientId) return fail(`這張發票已連結流水，不能改客戶。${hint}`);
       }
     }
     // 號碼重複時讓使用者決定：實務上可能是打錯，也可能真的共用同一個號碼
@@ -947,6 +985,7 @@ function finBindInvoices() {
       const isPurchase = kind === "purchase";
       const fields = {
         kind, date, number, clientId, vendor, taxType: taxTypeEl.value,
+        customer: kind === "sales" ? customer : "", expectedDate, receivedDate, receivedAmount,
         items: items.length === 1 && !items[0].name ? [] : items,   // 只有金額沒有品項，就不算明細
         amount, tax, total: amount + tax, note,
         voucherType: d.voucherType,
@@ -963,23 +1002,28 @@ function finBindInvoices() {
         // 已連結流水的發票，使用者手動改了付款方式就以使用者選的為準，連結流水時不再自動改成轉帳／部分總額
         if (isPurchase && fields.payMethod !== (editing.payMethod || "") && (finInvoicePayments()[editing.id] || []).length) fields.payMethodManual = true;
         Object.assign(editing, fields);
+        // 連結這張發票的流水一併更新：拆分明細（號碼、類別、廠商、日期…）；整筆核對的流水，
+        // 號碼直接顯示發票上的，類別在這筆流水只連這張發票（或連的發票都是同一類）時直接改成新類別
         const splitNote = finSyncSplitsFromInvoice(editing);
+        if (categoryChanged && fields.category) {
+          const invById = Object.fromEntries(db.finance.invoices.map(i => [i.id, i]));
+          db.finance.ledger.forEach(e => {
+            if (finIsTransfer(e) || !(e.allocations || []).some(a => a.invoiceId === editing.id)) return;
+            const cats = [...new Set(e.allocations.map(a => invById[a.invoiceId]?.category).filter(Boolean))];
+            if (cats.length === 1 && !(e.splits || []).length) e.category = cats[0];
+          });
+        }
         finInvEndEdit();
         scrollToRowId = editing.id;   // 存檔後回到剛剛改的那一筆
         finSave();
         if (splitNote) alert(splitNote);
-        // 改了類別，連結的流水類別也要對齊（空的直接帶入，不同就問）
-        if (categoryChanged && fields.category) {
-          const linked = db.finance.ledger.filter(e => (e.allocations || []).some(a => a.invoiceId === editing.id));
-          finSyncCategories(linked, "invoice", editing.id);
-        }
         return;
       }
       db.finance.invoices.push({ id: finId("inv"), ...fields });
       // 清空這張發票的內容；日期、客戶、稅別、憑證類別、支出項目留著，連續登錄比較快。
       // 類型回到進項；現金和不支出會直接改變狀態，不沿用到下一張，避免沒注意就標成已付
       const keepMethod = [FIN_PAY_CASH, FIN_PAY_NONE, FIN_PAY_PARTIAL].includes(d.payMethod) ? FIN_PAY_UNPAID : d.payMethod;
-      Object.assign(d, { kind, payMethod: keepMethod, date, number: "", vendor: "", project: "", payee: "", payDate: "", expenseNo: "", note: "", tax: 0, taxTouched: false, items: [finInvBlankItem()] });
+      Object.assign(d, { kind, payMethod: keepMethod, date, number: "", expectedDate: "", receivedDate: "", receivedAmount: "", vendor: "", project: "", payee: "", payDate: "", expenseNo: "", note: "", tax: 0, taxTouched: false, items: [finInvBlankItem()] });
       finSave();
     };
     if (dup) appConfirm(`號碼「${number}」已經登錄過了，確定還要再登錄一筆嗎？`, commit);
@@ -1041,24 +1085,26 @@ function finBindInvoices() {
 // ============================================================
 function finRenderAR() {
   const ar = finComputeAR();
-  const clients = finClients();
-  const known = new Set(clients.map(c => c.id));
-  // 客戶已被刪除但仍有帳款紀錄時，也要列出來，避免帳對不起來
-  const ids = [...clients.map(c => c.id), ...Object.keys(ar.clients).filter(id => !known.has(id))];
-  const blank = { invoiced: 0, received: 0, matched: 0, outstanding: 0, unmatched: 0, oldestUnpaidDate: "", invoices: [] };
-  const rows = ids.map(id => ({ id, name: clientName(id), c: ar.clients[id] || blank }));
+  // 客戶直接用銷項發票上的客戶名稱分組（不綁定倉庫的客戶名單），只列有發票或入帳的客戶
+  const rows = Object.values(ar.clients).map(c => ({ id: c.name, name: c.name, c }));
   rows.sort((a, b) => b.c.outstanding - a.c.outstanding);
   const total = rows.reduce((s, r) => ({ invoiced: s.invoiced + r.c.invoiced, matched: s.matched + r.c.matched, outstanding: s.outstanding + r.c.outstanding, unmatched: s.unmatched + r.c.unmatched }), { invoiced: 0, matched: 0, outstanding: 0, unmatched: 0 });
+  // 本月預計收款：預計收款日在這個月、還沒收齊的發票；已過預計收款日還沒收齊的另外提醒
+  const today = todayISO(), month = today.slice(0, 7);
+  const sales = db.finance.invoices.filter(i => i.kind === "sales");
+  const dueThisMonth = sales.filter(i => (i.expectedDate || "").startsWith(month) && ar.invoiceInfo[i.id].outstanding > 0);
+  const overdue = sales.filter(i => i.expectedDate && i.expectedDate < today && ar.invoiceInfo[i.id].outstanding > 0);
+  const sum = list => list.reduce((s, i) => s + ar.invoiceInfo[i.id].outstanding, 0);
 
   return `
   <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-    <div class="bg-white rounded-xl shadow-sm p-5"><p class="text-xs text-slate-500">已開銷項發票（含稅）</p><p class="text-2xl font-bold text-slate-800 mt-1">NT$ ${finMoney(total.invoiced)}</p></div>
-    <div class="bg-white rounded-xl shadow-sm p-5"><p class="text-xs text-slate-500">已核對收款</p><p class="text-2xl font-bold text-emerald-600 mt-1">NT$ ${finMoney(total.matched)}</p></div>
-    <div class="bg-white rounded-xl shadow-sm p-5"><p class="text-xs text-slate-500">未收餘額</p><p class="text-2xl font-bold ${total.outstanding > 0 ? "text-rose-600" : "text-slate-800"} mt-1">NT$ ${finMoney(total.outstanding)}</p>${total.unmatched > 0 ? `<p class="text-xs text-amber-600 mt-1">另有 ${finMoney(total.unmatched)} 的客戶入帳還沒核對到發票</p>` : ""}</div>
+    <div class="bg-white rounded-xl shadow-sm p-5"><p class="text-xs text-slate-500">開立款項（銷項發票含稅合計）</p><p class="text-2xl font-bold text-slate-800 mt-1">NT$ ${finMoney(total.invoiced)}</p><p class="text-xs text-slate-500 mt-1">共 ${sales.length} 張，已收 ${finMoney(total.matched)}</p></div>
+    <div class="bg-white rounded-xl shadow-sm p-5"><p class="text-xs text-slate-500">未收款項</p><p class="text-2xl font-bold ${total.outstanding > 0 ? "text-rose-600" : "text-slate-800"} mt-1">NT$ ${finMoney(total.outstanding)}</p>${overdue.length ? `<p class="text-xs text-rose-600 mt-1">其中 ${overdue.length} 張已過預計收款日，共 ${finMoney(sum(overdue))}</p>` : ""}${total.unmatched > 0 ? `<p class="text-xs text-amber-600 mt-1">另有 ${finMoney(total.unmatched)} 的客戶入帳還沒核對到發票</p>` : ""}</div>
+    <div class="bg-white rounded-xl shadow-sm p-5"><p class="text-xs text-slate-500">本月預計收款（${Number(month.slice(5))} 月）</p><p class="text-2xl font-bold text-sky-700 mt-1">NT$ ${finMoney(sum(dueThisMonth))}</p><p class="text-xs text-slate-500 mt-1">${dueThisMonth.length ? `${dueThisMonth.length} 張預計收款日在本月、還沒收齊` : "本月沒有預計收款的發票（在發票填「預計收款日」）"}</p></div>
   </div>
 
   <div class="flex items-center justify-between mb-2">
-    <p class="text-sm text-slate-500">未收餘額只計算「已在流水帳核對到發票」的收款；點客戶可查看明細、登錄收款與列印請款單</p>
+    <p class="text-sm text-slate-500">已收以流水帳核對到發票的收款為準；還沒核對的，用發票上填的「收款款項」。點客戶可查看明細、登錄收款與列印請款單</p>
     <button id="ar-export-btn" class="border rounded-lg text-sm px-3 py-1.5 hover:bg-slate-100">📊 匯出 CSV</button>
   </div>
   <div class="bg-white rounded-xl shadow-sm overflow-hidden">
@@ -1076,7 +1122,7 @@ function finRenderAR() {
             <td class="px-4 py-2 text-right ${r.c.unmatched > 0 ? "text-amber-600 font-semibold" : "text-slate-400"}">${r.c.unmatched > 0 ? finMoney(r.c.unmatched) : "-"}</td>
             <td class="px-4 py-2 text-right">${r.c.oldestUnpaidDate ? finDaysSince(r.c.oldestUnpaidDate) : "-"}</td>
             <td class="px-4 py-2 text-right"><button data-client="${finEsc(r.id)}" class="ar-open-btn text-blue-600 hover:underline text-xs">明細／收款</button></td>
-          </tr>`).join("") || `<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400">尚無客戶</td></tr>`}
+          </tr>`).join("") || `<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400">尚無銷項發票</td></tr>`}
       </tbody>
     </table>
   </div>
@@ -1093,14 +1139,14 @@ function finBindAR() {
   document.getElementById("ar-export-btn").onclick = () => {
     const ar = finComputeAR();
     const rows = [["客戶", "已開發票（含稅）", "客戶入帳合計", "已核對收款", "未收餘額", "待核對入帳", "最久未收（天）"]];
-    Object.values(ar.clients).forEach(c => rows.push([clientName(c.clientId), c.invoiced, c.received, c.matched, c.outstanding, c.unmatched, c.oldestUnpaidDate ? finDaysSince(c.oldestUnpaidDate) : ""]));
+    Object.values(ar.clients).forEach(c => rows.push([c.name, c.invoiced, c.received, c.matched, c.outstanding, c.unmatched, c.oldestUnpaidDate ? finDaysSince(c.oldestUnpaidDate) : ""]));
     finDownloadCSV("應收帳款彙總", rows);
   };
 }
 
 function finRenderARDetail() {
-  const clientId = view.finClientId;
-  const client = db.clients.find(c => c.id === clientId);
+  const clientId = finArLabel(view.finClientId);   // 客戶名稱（舊連結可能帶的是客戶 id）
+  const client = db.clients.find(c => c.id === view.finClientId || c.name === clientId);
   const ar = finComputeAR();
   const c = ar.clients[clientId] || { invoices: [], receipts: [], invoiced: 0, received: 0, matched: 0, outstanding: 0, unmatched: 0 };
   const unpaid = c.invoices.filter(i => ar.invoiceInfo[i.id].outstanding > 0);
@@ -1113,7 +1159,7 @@ function finRenderARDetail() {
   <div class="flex items-center gap-3 mb-4">
     ${client?.logoUrl ? `<img src="${finEsc(client.logoUrl)}" class="w-24 h-14 object-contain rounded" alt=""/>` : `<span class="text-3xl">🏢</span>`}
     <div>
-      <p class="font-semibold text-slate-800">${finEsc(clientName(clientId))}</p>
+      <p class="font-semibold text-slate-800">${finEsc(finArLabel(clientId))}</p>
       <p class="text-xs text-slate-500">${[client?.contact, client?.phone, client?.address].filter(Boolean).map(finEsc).join("　") || "尚未填寫聯絡資料"}</p>
     </div>
     <button id="ard-print-btn" class="ml-auto border rounded-lg text-sm px-3 py-1.5 hover:bg-slate-100 ${unpaid.length ? "" : "opacity-50"}">🖨 列印請款單</button>
@@ -1200,7 +1246,7 @@ function finRenderARDetail() {
 }
 
 function finBindARDetail() {
-  const clientId = view.finClientId;
+  const clientId = finArLabel(view.finClientId);
   const $ = id => document.getElementById(id);
   $("pay-add-btn").onclick = () => {
     const date = $("pay-date").value;
@@ -1211,7 +1257,7 @@ function finBindARDetail() {
     if (!date) return fail("請選擇收款日期");
     if (!accountId) return fail("請選擇入帳帳戶（請先到「銀行帳戶」建立）");
     if (amount === null) return fail("金額請輸入大於 0 的整數");
-    const entry = { id: finId("led"), seq: finNextSeq(), accountId, date, type: "income", category: FIN_RECEIPT_CATEGORY, amount, counterparty: clientName(clientId), note: $("pay-note").value.trim(), clientId, allocations: [], source: "manual" };
+    const entry = { id: finId("led"), seq: finNextSeq(), accountId, date, type: "income", category: FIN_RECEIPT_CATEGORY, amount, counterparty: clientId, customer: clientId, note: $("pay-note").value.trim(), allocations: [], source: "manual" };
     if (invoiceId) {
       const outstanding = finSettlement()[invoiceId]?.outstanding || 0;
       const a = Math.min(amount, outstanding);
@@ -1242,11 +1288,11 @@ function finPrintStatement(clientId) {
   const c = ar.clients[clientId];
   const unpaid = c ? c.invoices.filter(i => ar.invoiceInfo[i.id].outstanding > 0) : [];
   if (!unpaid.length) { alert("這個客戶目前沒有未收款的發票，不需要請款單。"); return; }
-  const client = db.clients.find(x => x.id === clientId);
+  const client = db.clients.find(x => x.id === clientId || x.name === clientId);
   const host = db.clients.find(x => x.id === HOST_CLIENT_ID);
   const due = unpaid.reduce((s, i) => s + ar.invoiceInfo[i.id].outstanding, 0);
   const logo = host?.logoUrl && host.logoUrl.startsWith("data:image/") ? `<img src="${finEsc(host.logoUrl)}" style="height:48px;max-width:160px;object-fit:contain"/>` : "";
-  const html = `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="UTF-8"><title>請款單－${finEsc(clientName(clientId))}</title>
+  const html = `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="UTF-8"><title>請款單－${finEsc(finArLabel(clientId))}</title>
 <style>
   body{font-family:-apple-system,"Microsoft JhengHei",sans-serif;color:#1e293b;margin:32px;font-size:14px}
   h1{font-size:22px;margin:0}
@@ -1262,7 +1308,7 @@ function finPrintStatement(clientId) {
 </style></head><body>
   <div class="head"><div>${logo}<div style="font-weight:bold;margin-top:4px">${finEsc(host?.name || "")}</div></div><h1>請款單</h1></div>
   <div class="meta">
-    <div><b>客戶：</b>${finEsc(clientName(clientId))}</div>
+    <div><b>客戶：</b>${finEsc(finArLabel(clientId))}</div>
     ${client?.contact ? `<div><b>聯絡人：</b>${finEsc(client.contact)}${client.phone ? "　" + finEsc(client.phone) : ""}</div>` : ""}
     ${client?.address ? `<div><b>地址：</b>${finEsc(client.address)}</div>` : ""}
     <div><b>製單日期：</b>${finEsc(todayISO())}</div>
@@ -1420,7 +1466,7 @@ function finRenderReports() {
     <table class="w-full text-sm">
       <thead class="bg-slate-100 text-slate-600 text-left"><tr><th class="px-4 py-2">客戶</th><th class="px-4 py-2 text-right">0–30 天</th><th class="px-4 py-2 text-right">31–60 天</th><th class="px-4 py-2 text-right">61–90 天</th><th class="px-4 py-2 text-right">90 天以上</th><th class="px-4 py-2 text-right">未收合計</th></tr></thead>
       <tbody>
-        ${aging.map(r => `<tr class="border-t"><td class="px-4 py-2">${finEsc(clientName(r.clientId))}</td><td class="px-4 py-2 text-right">${finMoney(r.d0)}</td><td class="px-4 py-2 text-right">${finMoney(r.d30)}</td><td class="px-4 py-2 text-right">${finMoney(r.d60)}</td><td class="px-4 py-2 text-right ${r.d90 > 0 ? "text-rose-600 font-semibold" : ""}">${finMoney(r.d90)}</td><td class="px-4 py-2 text-right font-semibold">${finMoney(r.total)}</td></tr>`).join("") || `<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400">目前沒有未收款</td></tr>`}
+        ${aging.map(r => `<tr class="border-t"><td class="px-4 py-2">${finEsc(finArLabel(r.clientId))}</td><td class="px-4 py-2 text-right">${finMoney(r.d0)}</td><td class="px-4 py-2 text-right">${finMoney(r.d30)}</td><td class="px-4 py-2 text-right">${finMoney(r.d60)}</td><td class="px-4 py-2 text-right ${r.d90 > 0 ? "text-rose-600 font-semibold" : ""}">${finMoney(r.d90)}</td><td class="px-4 py-2 text-right font-semibold">${finMoney(r.total)}</td></tr>`).join("") || `<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400">目前沒有未收款</td></tr>`}
         ${aging.length ? `<tr class="border-t bg-slate-50 font-semibold"><td class="px-4 py-2">合計</td><td class="px-4 py-2 text-right">${finMoney(agingTotal.d0)}</td><td class="px-4 py-2 text-right">${finMoney(agingTotal.d30)}</td><td class="px-4 py-2 text-right">${finMoney(agingTotal.d60)}</td><td class="px-4 py-2 text-right">${finMoney(agingTotal.d90)}</td><td class="px-4 py-2 text-right">${finMoney(agingTotal.total)}</td></tr>` : ""}
       </tbody>
     </table>
@@ -1446,7 +1492,7 @@ function finBindReports() {
   };
   $("rep-export-aging").onclick = () => {
     const rows = [["客戶", "0–30 天", "31–60 天", "61–90 天", "90 天以上", "未收合計"]];
-    finAgingData().forEach(r => rows.push([clientName(r.clientId), r.d0, r.d30, r.d60, r.d90, r.total]));
+    finAgingData().forEach(r => rows.push([finArLabel(r.clientId), r.d0, r.d30, r.d60, r.d90, r.total]));
     finDownloadCSV("應收帳款帳齡", rows);
   };
 }
