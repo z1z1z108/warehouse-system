@@ -708,7 +708,11 @@ function finRenderLedger() {
     ${finLedColActive(cf) ? `<button id="led-col-clear" class="text-xs text-blue-600 hover:underline">清除欄位篩選</button>` : ""}
   </div>
   <div class="bg-white rounded-xl shadow-sm overflow-x-auto" style="${String(colMenu.id || "").startsWith("fled:") ? "min-height: 340px;" : ""}">
-    <table class="grid-table ledger-table w-full text-sm">
+    ${(() => {
+      // 欄寬固定（px）：勾選、編號、日期、類別、內容、發票號碼、銷項、進項、互匯、手續費、備註、收款方、核對、操作
+      const w = [44, 130, 84, 180, 230, 270, 116, 116, 116, 84, 150, 140, 120, 210];
+      return `<table class="grid-table ledger-table fixed-table w-full" style="min-width: ${w.reduce((s, x) => s + x, 0)}px"><colgroup>${w.map(x => `<col style="width:${x}px">`).join("")}</colgroup>`;
+    })()}
       <thead class="bg-slate-100 text-slate-600 text-left">
         <tr><th class="px-3 py-2"><input type="checkbox" id="led-sel-all" ${allSelected ? "checked" : ""}/></th>
           ${colTh("noQuery", "匯款編號", "text", { value: cf.noQuery })}
@@ -2457,7 +2461,7 @@ function finLedgerGroupHtml(e, o) {
     return `
     <tr class="${cls}" ${first ? `data-row-id="${finEsc(e.id)}"` : ""}>
       <td class="px-3 py-1.5">${first ? `<input type="checkbox" class="led-sel" data-id="${finEsc(e.id)}" ${finLedgerSel.has(e.id) ? "checked" : ""}/>` : ""}</td>
-      <td class="px-3 py-1.5 whitespace-nowrap">${labelOf(it)}${first ? `${showAccount ? `<div class="text-[11px] text-slate-400">${finEsc(finAccountName(e.accountId))}</div>` : ""}<div class="text-[11px] text-slate-500">整筆 ${n} 項，合計 ${finMoney(e.amount)}</div>` : ""}</td>
+      <td class="px-3 py-1.5">${labelOf(it)}${first ? `${showAccount ? `<div class="text-[11px] text-slate-400">${finEsc(finAccountName(e.accountId))}</div>` : ""}<div class="text-[11px] text-slate-500">整筆 ${n} 項，合計 ${finMoney(e.amount)}</div>` : ""}</td>
       <td class="px-3 py-1.5 text-slate-500 whitespace-nowrap" title="${finEsc(e.date)}">${finEsc(finShortDate(e.date))}</td>
       ${partA}
       <td class="px-3 py-1.5 text-right text-slate-600">${first && e.fee ? finMoney(e.fee) : ""}</td>

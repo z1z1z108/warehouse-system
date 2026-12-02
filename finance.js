@@ -779,7 +779,11 @@ function finRenderInvoices() {
     ${finInvColActive(colF) ? `<button id="inv-col-clear" class="text-xs text-blue-600 hover:underline">清除欄位篩選（回到今年）</button>` : ""}
   </div>
   <div class="bg-white rounded-xl shadow-sm overflow-auto" style="${inlineEdit ? "" : "max-height: 75vh;"} ${String(colMenu.id || "").startsWith("finv:") ? "min-height: 340px;" : ""}">
-    <table class="grid-table w-full text-sm">
+    ${(() => {
+      // 欄寬固定（px）：表格寬度不夠時整張可以左右捲，格子大小不會因內容忽大忽小
+      const w = [56, 120, 112, 150, 150, 230, 104, 90, 116, 104, 120, 190, ...(isSales ? [] : [120]), 170, 210];
+      return `<table class="grid-table fixed-table w-full" style="min-width: ${w.reduce((s, x) => s + x, 0)}px"><colgroup>${w.map(x => `<col style="width:${x}px">`).join("")}</colgroup>`;
+    })()}
       <thead class="text-slate-600 text-left">
         <tr class="whitespace-nowrap">
           <th class="${stickyTh} text-right">序</th>
