@@ -174,6 +174,7 @@ function assignFinanceNumbers(f) {
 function syncInvoicePayments(f) {
   syncSplitLinks(f);
   autoLinkByExpenseNo(f);
+  autoLinkAutoDebit(f);
   const pays = {};
   finLedgerLinks(f).forEach(l => { (pays[l.invoiceId] = pays[l.invoiceId] || []).push(l); });
   syncLinkedVendorsAndCategories(f);
@@ -230,7 +231,15 @@ function syncLinkedContent(f) {
 // 2. 明細有填發票號碼，而且發票登錄剛好有一張同號碼的（支出對進項、收入對銷項）就自動對應；
 //    號碼改了或發票刪了就解除，之後登錄了同號碼的發票也會自動對上
 function finNormInvNo(s) { return String(s || "").toUpperCase().replace(/[\s-]/g, ""); }
+// 統一發票號碼的寫法：兩個英文字＋8 碼數字一律存成大寫、中間不加「-」（AB-12345678 → AB12345678）；其他寫法（收據號碼等）照原樣
+function finFmtInvNo(s) { const v = String(s || "").trim(); return /^[A-Za-z]{2}[\s-]?\d{8}$/.test(v) ? v.replace(/[\s-]/g, "").toUpperCase() : v; }
 function syncSplitLinks(f) {
+  // 一次性整理：已存的統一發票號碼和拆分明細號碼去掉中間的「-」
+  if (!f.invNoFmtV1) {
+    f.invoices.forEach(i => { if (i.number) i.number = finFmtInvNo(i.number); });
+    f.ledger.forEach(e => (e.splits || []).forEach(x => { if (x.number) x.number = finFmtInvNo(x.number); }));
+    f.invNoFmtV1 = true;
+  }
   const invById = Object.fromEntries(f.invoices.map(i => [i.id, i]));
   const byNo = {};
   f.invoices.forEach(i => { const k = finNormInvNo(i.number); if (k) (byNo[`${i.kind}|${k}`] = byNo[`${i.kind}|${k}`] || []).push(i); });
@@ -255,10 +264,13 @@ function syncSplitLinks(f) {
     splits.forEach(x => {
       const k = finNormInvNo(x.number);
       const cur = x.invoiceId && invById[x.invoiceId];
-      if (cur && k && cur.kind === kind && finNormInvNo(cur.number) === k) return;
+      if (cur && k && cur.kind === kind && finNormInvNo(cur.number) === k) {
+        if (cur.number && x.number !== cur.number) x.number = cur.number;   // 號碼寫法跟發票登錄一致（例如去掉中間的 -）
+        return;
+      }
       delete x.invoiceId;
       const cands = k && !e.transferGroup ? byNo[`${kind}|${k}`] || [] : [];
-      if (cands.length === 1) x.invoiceId = cands[0].id;
+      if (cands.length === 1) { x.invoiceId = cands[0].id; if (cands[0].number) x.number = cands[0].number; }
     });
   });
   f.splitSyncedV1 = true;
@@ -301,6 +313,46 @@ function autoLinkByExpenseNo(f) {
     inv.autoLinkedEntry = e.id;
     anyLink.add(inv.id);
   });
+}
+// 付款方式「自動扣款」的進項發票：銀行會自己扣款，流水帳裡會有一筆同金額的支出。
+// 找得到唯一一筆就自動連上，發票登錄的「流水編號」就會顯示那筆流水的編號。
+// 條件：還沒連結的發票；流水是支出、還沒核對任何發票、沒拆分、金額等於發票含稅總額、
+// 扣款日期在發票日期前 10 天到後 60 天內；有好幾筆時，再用廠商名稱（收款方／內容／銀行摘要）挑，還是不只一筆就不連。
+// 使用者把自動連上的取消掉，就記住那筆流水（autoDebitSkip），之後不會再自動連回去。
+function autoLinkAutoDebit(f) {
+  const day = iso => { const [y, m, d] = String(iso || "").split("-").map(Number); return y ? Date.UTC(y, m - 1, d) / 86400000 : NaN; };
+  const shortName = s => String(s || "").replace(/[\d\s()（）\-]/g, "").replace(/股份有限公司|有限公司|公司/g, "").slice(0, 4);
+  const linked = new Set();
+  f.ledger.forEach(e => (e.allocations || []).forEach(a => linked.add(`${a.invoiceId}|${e.id}`)));
+  // 先處理被取消的自動連結
+  f.invoices.forEach(inv => {
+    if (inv.autoDebitEntry && !linked.has(`${inv.id}|${inv.autoDebitEntry}`)) {
+      inv.autoDebitSkip = [...new Set([...(inv.autoDebitSkip || []), inv.autoDebitEntry])];
+      delete inv.autoDebitEntry;
+    }
+  });
+  const anyLink = new Set(finLedgerLinks(f).map(l => l.invoiceId));
+  const used = new Set();
+  const open = f.ledger.filter(e => e.type === "expense" && !e.transferGroup && !e.noMatch && !e.loanId && !(e.allocations || []).length && !(e.splits || []).length);
+  f.invoices
+    .filter(inv => inv.kind === "purchase" && inv.payMethod === "自動扣款" && !anyLink.has(inv.id) && inv.total > 0)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .forEach(inv => {
+      const d0 = day(inv.date);
+      let cands = open.filter(e => !used.has(e.id) && e.amount === inv.total && !(inv.autoDebitSkip || []).includes(e.id)
+        && (isNaN(d0) || (day(e.date) >= d0 - 10 && day(e.date) <= d0 + 60)));
+      if (cands.length > 1) {
+        const key = shortName(inv.vendor);
+        const byName = key ? cands.filter(e => `${e.counterparty || ""} ${e.content || ""} ${e.ref || ""}`.includes(key)) : [];
+        if (byName.length) cands = byName;
+      }
+      if (cands.length !== 1) return;
+      const e = cands[0];
+      e.allocations = [{ invoiceId: inv.id, amount: inv.total, auto: true, byAutoDebit: true }];
+      inv.autoDebitEntry = e.id;
+      used.add(e.id);
+      anyLink.add(inv.id);
+    });
 }
 // 流水連到發票的每一筆：整筆核對（allocations）和拆分明細對應的發票（拆分的用明細編號）
 function finLedgerLinks(f) {

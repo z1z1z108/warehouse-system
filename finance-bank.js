@@ -543,7 +543,10 @@ function finRenderLedger() {
   const income = plain.filter(e => e.type === "income").reduce((s, e) => s + e.amount, 0);
   const expense = plain.filter(e => e.type === "expense").reduce((s, e) => s + e.amount, 0);
   const feeTotal = rows.reduce((s, e) => s + (e.fee || 0), 0);
-  const transferNet = rows.filter(finIsTransfer).reduce((s, e) => s + (e.type === "income" ? e.amount : -e.amount), 0);
+  // 互匯未實際扣：轉入算正、轉出算負，合計是淨額；另外算轉入、轉出各多少，方便對帳（看全部帳戶時一進一出會互相抵銷）
+  const transferIn = rows.filter(e => finIsTransfer(e) && e.type === "income").reduce((s, e) => s + e.amount, 0);
+  const transferOut = rows.filter(e => finIsTransfer(e) && e.type !== "income").reduce((s, e) => s + e.amount, 0);
+  const transferNet = transferIn - transferOut;
   const hasTransfer = rows.some(finIsTransfer);
   const signed = n => `${n > 0 ? "+" : n < 0 ? "−" : ""}${finMoney(Math.abs(n))}`;
   const codes = rows.map(e => finReconStatus(e, ctx).code);
@@ -790,7 +793,7 @@ function finRenderLedger() {
           <td colspan="6" class="px-3 py-2 text-slate-600">合計（${rows.length} 筆）</td>
           <td class="px-3 py-2 text-right whitespace-nowrap text-rose-600">${finMoney(expense)}</td>
           <td class="px-3 py-2 text-right whitespace-nowrap text-emerald-600">${finMoney(income)}</td>
-          <td class="px-3 py-2 text-right whitespace-nowrap text-slate-600">${hasTransfer ? signed(transferNet) || "0" : ""}</td>
+          <td class="px-3 py-2 text-right whitespace-nowrap text-slate-600" title="轉入 ${finMoney(transferIn)}，轉出 ${finMoney(transferOut)}，淨額 ${signed(transferNet) || "0"}">${hasTransfer ? `<div>${signed(transferNet) || "0"}</div><div class="text-xs font-normal text-slate-500">轉入 +${finMoney(transferIn)}</div><div class="text-xs font-normal text-slate-500">轉出 −${finMoney(transferOut)}</div>` : ""}</td>
           <td class="px-3 py-2 text-right whitespace-nowrap text-slate-600">${finMoney(feeTotal)}</td>
           <td colspan="4"></td>
         </tr>
@@ -1222,7 +1225,8 @@ function finSplitBlankRow(e, prev) {
 function finSplitInvCell(x, r) {
   if (!r.number) return `<span class="text-slate-300">-</span>`;
   const inv = x.invoiceId && db.finance.invoices.find(i => i.id === x.invoiceId);
-  if (inv) return `<button type="button" data-inv="${finEsc(inv.id)}" class="sp-inv-link text-blue-600 hover:underline" title="已自動對應發票登錄，點了查看這張發票">${finEsc(r.number)}</button>`;
+  // 已對應到發票登錄的，顯示發票登錄上的號碼（那邊改了號碼格式，這裡也跟著一樣）
+  if (inv) return `<button type="button" data-inv="${finEsc(inv.id)}" class="sp-inv-link text-blue-600 hover:underline" title="已自動對應發票登錄，點了查看這張發票">${finEsc(inv.number || r.number)}</button>`;
   return `<span class="text-slate-500" title="發票登錄找不到這個號碼（或有多張同號碼），登錄後會自動對應">${finEsc(r.number)}</span>`;
 }
 // 流水帳清單裡展開的拆分明細：直接用清單本身的欄位排，金額對齊上方流水的金額欄，序對齊勾選欄
@@ -1351,7 +1355,7 @@ function finParseSplitPaste(text, e) {
     date = date || prevDate; prevDate = date;
     const v = String(voucher || "").trim();
     let voucherType = "其他", number = "", vNote = "";
-    if (isInvNo(v)) { voucherType = "電子發票"; number = v.toUpperCase(); }
+    if (isInvNo(v)) { voucherType = "電子發票"; number = finFmtInvNo(v); }
     else if (v === "收據") voucherType = "收據";
     else if (v) vNote = `憑證：${v.split(/\n+/).map(x => x.trim()).filter(Boolean).join("、")}`;
     const taxed = finSplitIsTaxed(voucherType);
@@ -1532,7 +1536,7 @@ function finBindEntrySplit() {
       if (net + tax !== amount) return fail(`第 ${n + 1} 筆：未稅 ${finMoney(net)} ＋ 稅額 ${finMoney(tax)} 不等於含稅總額 ${finMoney(amount)}`);
       const vendor = t("vendor") ? finCanonicalVendor(t("vendor")) : "";
       if (vendor) vendorsToRemember.push(vendor);
-      const x = { id: r.id || finId("spl"), date: t("date"), voucherType: r.voucherType || FIN_VOUCHER_TYPES[0], number: t("number"), vendor, payee: t("payee"),
+      const x = { id: r.id || finId("spl"), date: t("date"), voucherType: r.voucherType || FIN_VOUCHER_TYPES[0], number: finFmtInvNo(t("number")), vendor, payee: t("payee"),
         category: t("category"), project: t("project"), item: t("item"), net, tax, amount, note: t("note") };
       // 明細編號和對應的發票沿用原本那筆（發票號碼改了，存檔時 data.js 會重新對應）
       const old = (e.splits || []).find(o => o.id && o.id === r.id);

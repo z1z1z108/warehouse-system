@@ -932,7 +932,7 @@ function finBindInvoices() {
   $("inv-add-btn").onclick = () => {
     const kind = d.kind;
     const date = $("inv-date").value;
-    const number = $("inv-number").value.trim();
+    const number = finFmtInvNo($("inv-number").value);
     const tax = finParseAmount(taxEl.value, true);
     const note = $("inv-note").value.trim();
     const fail = msg => showMsg("inv-msg", msg, true);
@@ -980,7 +980,7 @@ function finBindInvoices() {
       }
     }
     // 號碼重複時讓使用者決定：實務上可能是打錯，也可能真的共用同一個號碼
-    const dup = number && db.finance.invoices.some(i => i.id !== d.editId && i.kind === kind && i.number.toLowerCase() === number.toLowerCase() && (kind === "sales" || i.vendor === vendor));
+    const dup = number && db.finance.invoices.some(i => i.id !== d.editId && i.kind === kind && finNormInvNo(i.number) === finNormInvNo(number) && (kind === "sales" || i.vendor === vendor));
     const commit = () => {
       const isPurchase = kind === "purchase";
       const fields = {

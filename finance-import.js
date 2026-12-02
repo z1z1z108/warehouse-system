@@ -298,7 +298,7 @@ function finBindInvImport(mode) {
     const batch = finId("ivb");
     chosen.forEach(p => {
       const base = {
-        id: finId("inv"), kind: mode, date: p.date, number: p.number, taxType: p.tax > 0 ? "taxable" : "zero",
+        id: finId("inv"), kind: mode, date: p.date, number: finFmtInvNo(p.number), taxType: p.tax > 0 ? "taxable" : "zero",
         items: p.item ? [{ name: p.item, qty: 1, price: p.amount, amount: p.amount }] : [],
         amount: p.amount, tax: p.tax, total: p.amount + p.tax, note: p.note, voucherType: p.voucher, importBatch: batch,
       };
@@ -736,7 +736,7 @@ function finBindLedImport() {
         const payee = multi ? (p.g.rows[0].payee || "") : "";
         if (vendor) vendorsSeen.add(vendor);
         db.finance.invoices.push({
-          id: finId("inv"), kind: "purchase", date: e.date, number: isNo ? v.toUpperCase() : "", voucherType, taxType: taxed ? "taxable" : "zero",
+          id: finId("inv"), kind: "purchase", date: e.date, number: isNo ? finFmtInvNo(v) : "", voucherType, taxType: taxed ? "taxable" : "zero",
           items: [{ name: r.content || r.category || e.category || `${voucherType}支出`, qty: 1, price: net, amount: net }],
           amount: net, tax: r.out - net, total: r.out, clientId: "", vendor: vendor ? finCanonicalVendor(vendor) : "", category: r.category || e.category || "",
           project: "", payee, payMethod: FIN_PAY_UNPAID, payDate: "", expenseNo: e.no,
