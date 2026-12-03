@@ -305,7 +305,7 @@ function autoLinkByExpenseNo(f) {
     if (!e || e.transferGroup || e.noMatch || e.loanId) return;
     if ((e.type === "income" ? "sales" : "purchase") !== inv.kind) return;
     if (inv.kind === "sales" && e.clientId && e.clientId !== inv.clientId) return;   // 一筆入帳只對同一個客戶
-    const room = e.amount - (e.allocations || []).reduce((s, a) => s + a.amount, 0) - (e.splits || []).reduce((s, x) => s + x.amount, 0);
+    const room = e.amount + (e.type === "income" ? (Number(e.fee) || 0) : 0) - (e.allocations || []).reduce((s, a) => s + a.amount, 0) - (e.splits || []).reduce((s, x) => s + x.amount, 0);
     const amount = Math.min(room, inv.total);
     if (amount <= 0) return;
     e.allocations = [...(e.allocations || []), { invoiceId: inv.id, amount, auto: true, byNo: true }];

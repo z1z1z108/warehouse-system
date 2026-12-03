@@ -164,11 +164,12 @@ function finLinkInvoiceByNumber(e, raw) {
   if (inv.payMethod === FIN_PAY_NONE) return offerFill("的付款方式是「不支出」");
   if (inv.payMethod === FIN_PAY_CASH) return offerFill("是現金付款");
   if (st.linkRemaining <= 0) return offerFill(`已經全部核對（${inv.expenseNo || "已付"}）`);
-  const available = e.amount - finEntryAllocated(e) - finEntrySplitTotal(e);
+  const available = finEntryCap(e) - finEntryAllocated(e) - finEntrySplitTotal(e);
   if (available <= 0) return offerFill("對應的這筆流水金額已經分配完了");
   if (kind === "sales" && (e.allocations || []).some(a => db.finance.invoices.find(i => i.id === a.invoiceId)?.clientId !== inv.clientId)) return alert("一筆入帳只能核對同一個客戶的發票。");
   const apply = () => {
-    e.allocations = [...(e.allocations || []), { invoiceId: inv.id, amount: Math.min(available, st.linkRemaining) }];
+    const room = finEntryCap(e) - finEntryAllocated(e) - finEntrySplitTotal(e);   // 記了手續費之後可分配的金額會變多
+    e.allocations = [...(e.allocations || []), { invoiceId: inv.id, amount: Math.min(room, st.linkRemaining) }];
     delete e.noMatch; delete e.noMatchReason;
     delete e.loanId;
     if (kind === "sales") e.clientId = inv.clientId;
@@ -182,6 +183,17 @@ function finLinkInvoiceByNumber(e, raw) {
   const no = e.no || "這筆流水";
   const left = st.linkRemaining;
   if (available === left) return apply();
+  // 客戶匯款少了一點：通常是匯款時被扣了手續費，讓使用者選「差額是手續費（發票收齊）」或「部分收款」
+  if (available < left && kind === "sales") {
+    const gap = left - available;
+    return appChoice(`金額有出入：
+${no} 入帳 ${finMoney(available)}，${label} 未收 ${finMoney(left)}，差 ${finMoney(gap)}。
+
+如果是客戶匯款時被扣了手續費，選「差額是手續費」：這筆入帳記手續費 ${finMoney(gap)}，發票算收齊。`, [
+      { label: `差額 ${finMoney(gap)} 是手續費（發票收齊）`, onClick: () => { e.fee = (Number(e.fee) || 0) + gap; apply(); } },
+      { label: "記為部分收款", onClick: apply },
+    ]);
+  }
   if (available < left) {
     return appConfirm(`金額有出入，請確認：\n${no} 可分配金額 ${finMoney(available)}\n${label} 尚未對到流水 ${finMoney(left)}\n差額 ${finMoney(left - available)}\n\n如果是先付訂金，連結後付款方式會記為「${FIN_PAY_PARTIAL}」，尚欠的金額之後再連其他流水。`, apply, { okLabel: `記為${FIN_PAY_PARTIAL}` });
   }
@@ -259,7 +271,7 @@ function finReconStatus(e, ctx) {
   // 發票核對和拆分明細都算「已交代清楚」的金額
   const allocated = finEntryAllocated(e);
   const a = allocated + finEntrySplitTotal(e);
-  if (a >= e.amount) return { code: "settled", label: allocated ? "已核對" : "已拆分" };
+  if (a >= finEntryCap(e)) return { code: "settled", label: allocated ? "已核對" : "已拆分" };
   if (a > 0) return { code: "partial", label: "部分核對" };
   return { code: "open", label: "未核對" };
 }
@@ -281,6 +293,12 @@ function finAutoMatch() {
     const kind = e.type === "income" ? "sales" : "purchase";
     let cands = db.finance.invoices.filter(i => i.kind === kind && remaining[i.id] === e.amount);
     if (e.clientId) cands = cands.filter(i => i.clientId === e.clientId);
+    // 客戶匯款被扣手續費：入帳比某張銷項發票少 1～30 元，而且只有一張這樣的發票，就把差額記成手續費
+    let feeGap = 0;
+    if (!cands.length && kind === "sales") {
+      const near = db.finance.invoices.filter(i => i.kind === "sales" && remaining[i.id] > e.amount && remaining[i.id] - e.amount <= 30 && (!e.clientId || i.clientId === e.clientId));
+      if (near.length === 1) { cands = near; feeGap = remaining[near[0].id] - e.amount; }
+    }
     if (cands.length > 1) {
       const hay = `${e.counterparty || ""} ${e.ref || ""} ${e.note || ""}`;
       const byName = cands.filter(i => { const p = finShortName(finPartyName(i)); return p && p !== "-" && hay.includes(p); });
@@ -288,8 +306,9 @@ function finAutoMatch() {
     }
     if (cands.length === 1) {
       const inv = cands[0];
-      e.allocations = [{ invoiceId: inv.id, amount: e.amount, auto: true }];
-      if (kind === "sales") e.clientId = inv.clientId;
+      if (feeGap) e.fee = feeGap;
+      e.allocations = [{ invoiceId: inv.id, amount: e.amount + feeGap, auto: true }];
+      if (kind === "sales" && inv.clientId) e.clientId = inv.clientId;
       remaining[inv.id] = 0;
       matched++;
       matchedEntries.push(e);
@@ -687,13 +706,10 @@ function finRenderLedger() {
   </div>
 
   ${(() => {
-    // KEY 發票號碼時的提示：列出全部發票；已全部核對的也列出來（選了可以把資訊帶入流水）
+    // KEY 發票號碼時的下拉提示：只列還沒核對完的發票（已核對、現金、不支出的不列；直接打號碼仍可帶入資訊）
     const st = finSettlement();
-    const pays = finInvoicePayments();
-    const hint = i => st[i.id].linkRemaining > 0 ? `待對帳 ${finMoney(st[i.id].linkRemaining)}`
-      : i.payMethod === FIN_PAY_NONE ? "不支出" : i.payMethod === FIN_PAY_CASH ? "現金付款"
-      : `已全部核對${(pays[i.id] || []).length ? `（${pays[i.id].map(p => p.no).filter(Boolean).join("、")}）` : ""}`;
-    const list = kind => db.finance.invoices.filter(i => i.kind === kind && i.number).map(i => `<option value="${finEsc(i.number)}">${finEsc(finPartyName(i))} ${finEsc(hint(i))}</option>`).join("");
+    const hint = i => `待對帳 ${finMoney(st[i.id].linkRemaining)}`;
+    const list = kind => db.finance.invoices.filter(i => i.kind === kind && i.number && st[i.id].linkRemaining > 0 && i.payMethod !== FIN_PAY_NONE && i.payMethod !== FIN_PAY_CASH).map(i => `<option value="${finEsc(i.number)}">${finEsc(finPartyName(i))} ${finEsc(hint(i))}</option>`).join("");
     return `<datalist id="led-inv-purchase">${list("purchase")}</datalist><datalist id="led-inv-sales">${list("sales")}</datalist>`;
   })()}
   <div class="bg-slate-800 text-white rounded-xl px-4 py-2 mb-3 flex flex-wrap items-center gap-3 text-sm">
@@ -761,7 +777,7 @@ function finRenderLedger() {
                     : `<span class="font-mono text-slate-500" title="拆分明細 ${finEsc(x.no || "")}（${finMoney(x.amount)}），發票登錄找不到這個號碼">${finEsc(x.number)}</span>`}${tag}</div>`;
                 }).join("")}
               </div>
-              ${/* 不需核對、貸款扣款的流水不用 KEY 發票號碼 */ !transfer && rs.code !== "nomatch" && rs.code !== "loan" && e.amount - finEntryAllocated(e) - finEntrySplitTotal(e) > 0
+              ${/* 不需核對、貸款扣款的流水不用 KEY 發票號碼 */ !transfer && rs.code !== "nomatch" && rs.code !== "loan" && finEntryCap(e) - finEntryAllocated(e) - finEntrySplitTotal(e) > 0
                 ? (nums.length && !finLedgerInvAdding.has(e.id)
                   ? `<button type="button" data-id="${finEsc(e.id)}" class="led-inv-add text-xs text-blue-600 hover:underline mt-1 whitespace-nowrap">＋ 新增發票號碼</button>`
                   : `<input class="led-inv-input border rounded px-2 py-1 text-sm w-full ${nums.length ? "mt-1" : ""} font-mono" list="${e.type === "income" ? "led-inv-sales" : "led-inv-purchase"}" data-id="${finEsc(e.id)}" autocomplete="off" aria-label="輸入發票號碼" placeholder="KEY 發票號碼後按 Enter"/>`)
@@ -1396,7 +1412,7 @@ function finRenderEntrySplit() {
     <datalist id="sp-vendor-list">${opts(vendors)}</datalist>
     <datalist id="sp-payee-list">${opts(payees)}</datalist>
     <datalist id="sp-project-list">${opts(projects)}</datalist>
-    <datalist id="sp-inv-list">${db.finance.invoices.filter(i => i.kind === "purchase" && i.number).map(i => `<option value="${finEsc(i.number)}">${finEsc(i.vendor || finPartyName(i))} ${finEsc(i.date)} ${finMoney(i.total)}</option>`).join("")}</datalist>
+    <datalist id="sp-inv-list">${(() => { const st = finSettlement(); const mine = new Set((e.splits || []).map(x => x.invoiceId).filter(Boolean)); return db.finance.invoices.filter(i => i.kind === "purchase" && i.number && (mine.has(i.id) || (st[i.id].linkRemaining > 0 && i.payMethod !== FIN_PAY_NONE && i.payMethod !== FIN_PAY_CASH))); })().map(i => `<option value="${finEsc(i.number)}">${finEsc(i.vendor || finPartyName(i))} ${finEsc(i.date)} ${finMoney(i.total)}</option>`).join("")}</datalist>
     <div id="sp-rows" class="bg-slate-50 rounded-lg p-2">${finSplitDraft.rows.map(finSplitRow).join("")}</div>
     <button type="button" id="sp-add" class="text-sm text-blue-600 hover:underline mt-2">＋ 新增一筆</button>
     <details class="mt-3 border rounded-lg px-3 py-2 bg-slate-50">
@@ -1728,7 +1744,7 @@ function finBindReconcile() {
   const updateTotals = () => {
     const sum = Object.values(d.alloc).reduce((s, v) => s + (Number(v) || 0), 0);
     $("rc-allocated").textContent = finMoney(sum);
-    const diff = e.amount - finEntrySplitTotal(e) - sum;
+    const diff = finEntryCap(e) - finEntrySplitTotal(e) - sum;
     const el = $("rc-diff");
     el.textContent = finMoney(diff);
     el.className = diff < 0 ? "text-rose-600" : diff > 0 ? "text-amber-600" : "text-emerald-600";
@@ -1739,7 +1755,7 @@ function finBindReconcile() {
       if (cb.checked) {
         const cand = finReconCandidates(e, d).find(c => c.inv.id === id);
         const used = Object.values(d.alloc).reduce((s, v) => s + (Number(v) || 0), 0);
-        const def = Math.max(0, Math.min(cand ? cand.remaining : 0, e.amount - finEntrySplitTotal(e) - used));
+        const def = Math.max(0, Math.min(cand ? cand.remaining : 0, finEntryCap(e) - finEntrySplitTotal(e) - used));
         d.alloc[id] = def > 0 ? String(def) : "";
       } else delete d.alloc[id];
       finRenderKeepScroll();
@@ -1777,7 +1793,9 @@ function finBindReconcile() {
         allocations.push(prev?.auto && prev.amount === amt ? { invoiceId, amount: amt, auto: true } : { invoiceId, amount: amt });
       }
       const sum = allocations.reduce((s, a) => s + a.amount, 0);
-      if (sum + finEntrySplitTotal(e) > e.amount) return fail(`分配合計 ${finMoney(sum)}${finEntrySplitTotal(e) ? ` 加上已拆分 ${finMoney(finEntrySplitTotal(e))}` : ""} 超過這筆流水的金額 ${finMoney(e.amount)}`);
+      // 客戶入帳分配得比入帳金額多：可能是客戶匯款時被扣了手續費，確認後差額記成這筆入帳的手續費
+      const needFee = e.type === "income" ? sum + finEntrySplitTotal(e) - e.amount : 0;
+      if (e.type !== "income" && sum + finEntrySplitTotal(e) > finEntryCap(e)) return fail(`分配合計 ${finMoney(sum)}${finEntrySplitTotal(e) ? ` 加上已拆分 ${finMoney(finEntrySplitTotal(e))}` : ""} 超過這筆流水的金額 ${finMoney(e.amount)}`);
       if (e.type === "income") {
         const clients = [...new Set(allocations.map(a => db.finance.invoices.find(i => i.id === a.invoiceId)?.clientId))];
         if (clients.length > 1) return fail("一筆入帳只能核對同一個客戶的發票");
@@ -1792,10 +1810,18 @@ function finBindReconcile() {
         scrollToRowId = e.id; goBack();
         finSyncCategories([e], "link");
       };
-      if (shortOnes.length) {
-        const lines = shortOnes.map(({ a, c }) => `發票 ${c.inv.number || "（未填號碼）"}：本次 ${finMoney(a.amount)}，尚未付 ${finMoney(c.remaining)}，差額 ${finMoney(c.remaining - a.amount)}`).join("\n");
-        appConfirm(`金額有出入，請確認：\n${lines}\n\n如果是先付訂金，連結後付款方式會記為「${FIN_PAY_PARTIAL}」。`, apply, { okLabel: `記為${FIN_PAY_PARTIAL}` });
-      } else apply();
+      const next = () => {
+        if (shortOnes.length) {
+          const lines = shortOnes.map(({ a, c }) => `發票 ${c.inv.number || "（未填號碼）"}：本次 ${finMoney(a.amount)}，尚未付 ${finMoney(c.remaining)}，差額 ${finMoney(c.remaining - a.amount)}`).join("\n");
+          appConfirm(`金額有出入，請確認：\n${lines}\n\n如果是先付訂金，連結後付款方式會記為「${FIN_PAY_PARTIAL}」。`, apply, { okLabel: `記為${FIN_PAY_PARTIAL}` });
+        } else apply();
+      };
+      if (needFee > 0 && needFee !== (Number(e.fee) || 0)) {
+        appConfirm(`分配合計 ${finMoney(sum)}，比這筆入帳金額 ${finMoney(e.amount)} 多 ${finMoney(needFee)}。\n\n如果是客戶匯款時被扣的手續費，確認後這筆入帳記手續費 ${finMoney(needFee)}，發票算收齊。`, () => { e.fee = needFee; next(); }, { okLabel: `記手續費 ${finMoney(needFee)}` });
+      } else if (needFee <= 0 && e.type === "income" && (Number(e.fee) || 0) > 0 && sum + finEntrySplitTotal(e) <= e.amount) {
+        e.fee = 0;   // 分配沒超過入帳金額，就不需要之前記的手續費
+        next();
+      } else next();
       return;
     }
     saveDB(db);

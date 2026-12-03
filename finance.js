@@ -172,6 +172,8 @@ function finAccountLabel(id) {
 }
 function finEntryAllocated(e) { return (e.allocations || []).reduce((s, a) => s + a.amount, 0); }
 function finEntrySplitTotal(e) { return (e.splits || []).reduce((s, x) => s + x.amount, 0); }
+// 一筆流水可以對到發票的金額：支出就是金額；收入（客戶匯款）另外加上被扣的手續費，因為客戶付的是整張發票，只是銀行先扣了手續費
+function finEntryCap(e) { return e.amount + (e.type === "income" ? (Number(e.fee) || 0) : 0); }
 // 一筆支出依類別拆開的金額：拆分明細算到各自類別、連結的發票算到發票的類別（一筆匯款付很多張發票時才準），
 // 兩者都沒交代到的餘額留在流水本身的類別
 function finEntryCategoryParts(e) {
@@ -1185,8 +1187,12 @@ function finRenderARDetail() {
         <select id="pay-account" class="w-full border rounded-lg px-3 py-2 text-sm mt-1">${accounts.map(a => `<option value="${finEsc(a.id)}" ${a.id === lastAccount ? "selected" : ""}>${finEsc(a.name)}</option>`).join("")}</select>
       </div>
       <div>
-        <label class="text-xs text-slate-500">金額</label>
+        <label class="text-xs text-slate-500">實際入帳金額</label>
         <input id="pay-amount" type="number" min="0" step="1" value="${c.outstanding > 0 ? c.outstanding : ""}" class="w-full border rounded-lg px-3 py-2 text-sm mt-1" placeholder="整數元"/>
+      </div>
+      <div>
+        <label class="text-xs text-slate-500">被扣手續費（選填）</label>
+        <input id="pay-fee" type="number" min="0" step="1" class="w-full border rounded-lg px-3 py-2 text-sm mt-1" placeholder="客戶匯款時被扣的手續費"/>
       </div>
       <div>
         <label class="text-xs text-slate-500">對應發票</label>
@@ -1259,10 +1265,13 @@ function finBindARDetail() {
     if (!date) return fail("請選擇收款日期");
     if (!accountId) return fail("請選擇入帳帳戶（請先到「銀行帳戶」建立）");
     if (amount === null) return fail("金額請輸入大於 0 的整數");
-    const entry = { id: finId("led"), seq: finNextSeq(), accountId, date, type: "income", category: FIN_RECEIPT_CATEGORY, amount, counterparty: clientId, customer: clientId, note: $("pay-note").value.trim(), allocations: [], source: "manual" };
+    const fee = finParseFee($("pay-fee")?.value);
+    if (fee === null) return fail("手續費請輸入 0 或正整數");
+    // 被扣的手續費記在這筆入帳上：入帳金額＋手續費＝客戶付的發票金額
+    const entry = { id: finId("led"), seq: finNextSeq(), accountId, date, type: "income", category: FIN_RECEIPT_CATEGORY, amount, fee, counterparty: clientId, customer: clientId, note: $("pay-note").value.trim(), allocations: [], source: "manual" };
     if (invoiceId) {
       const outstanding = finSettlement()[invoiceId]?.outstanding || 0;
-      const a = Math.min(amount, outstanding);
+      const a = Math.min(amount + fee, outstanding);
       if (a > 0) entry.allocations = [{ invoiceId, amount: a }];
     }
     db.finance.ledger.push(entry);
@@ -1342,7 +1351,8 @@ function finReportData(year, accountId) {
     const m = months[Number(e.date.slice(5, 7)) - 1];
     if (!m) return;
     const cat = e.category || "未分類";
-    if (e.type === "income") { m.income += e.amount; incomeCat[cat] = (incomeCat[cat] || 0) + e.amount; }
+    // 收入：客戶匯款被扣的手續費也算收入（客戶付的是整張發票），手續費另外算支出，兩者相抵後就是實際入帳
+    if (e.type === "income") { const gross = e.amount + (Number(e.fee) || 0); m.income += gross; incomeCat[cat] = (incomeCat[cat] || 0) + gross; }
     else {
       m.expense += e.amount;
       Object.entries(finEntryCategoryParts(e)).forEach(([c, amt]) => { expenseCat[c] = (expenseCat[c] || 0) + amt; });
