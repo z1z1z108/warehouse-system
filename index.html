@@ -27,25 +27,32 @@
   .ledger-table > tbody > tr > td { border-bottom-color: #dfe4ea; border-right-color: #e8ecf0; }
   .ledger-table > tbody > tr.split-row > td { background-color: #f1f4f7; border-bottom-color: #e3e8ee; }
   .ledger-table > tbody > tr.split-row > td:first-child { box-shadow: inset 3px 0 0 #b9c4d0; }
-  .ledger-table > tbody > tr.split-head > td { background-color: #e7ecf1; color: #64748b; padding-top: 4px; padding-bottom: 4px; border-top: 1px solid #d5dce4; }
+  .ledger-table > tbody > tr.split-head > td { background-color: #e7ecf1; color: #475569; padding-top: 4px; padding-bottom: 4px; border-top: 1px solid #d5dce4; }
   .ledger-table > tbody > tr.split-row:hover > td { background-color: #e9eef3; }
   .ledger-table > tbody > tr.split-head:hover > td { background-color: #e7ecf1; }
   /* 可以展開／收起的工具列標題（登錄發票、匯入、貼上、帳戶間轉帳…）：字大一號、深藍灰色、左邊一條線，和一般文字分得出來 */
   #inv-form-toggle, #ii-toggle, #ap-toggle, #li-toggle, .fold-summary { font-size: 1rem !important; color: #2c4a6e !important; }
   #inv-form-toggle > span:first-child, #ii-toggle > span:first-child, #ap-toggle > span:first-child, #li-toggle > span:first-child, .fold-summary { border-left: 3px solid #9db2c9; padding-left: 0.5rem; }
   #inv-form-toggle > span:last-child, #ii-toggle > span:last-child, #ap-toggle > span:last-child, #li-toggle > span:last-child { color: #5b7593; font-size: 0.8125rem; }
-  /* 發票登錄、流水帳清單：欄寬固定、每列至少一樣高，字放大到好讀的大小（主要文字 15px、小字 13px） */
-  .fixed-table { table-layout: fixed; font-size: 15px; }
-  .fixed-table > thead > tr > th { font-size: 14px; height: 44px; vertical-align: middle; }
-  .fixed-table > tbody > tr > td { height: 48px; vertical-align: middle; overflow: hidden; overflow-wrap: anywhere; }
-  .fixed-table > tbody > tr.month-head > td, .fixed-table > tbody > tr.detail-row > td, .fixed-table > tbody > tr.edit-row > td { height: auto; overflow: visible; }
-  .fixed-table .text-xs { font-size: 13px !important; }
-  .fixed-table .text-\[11px\], .fixed-table .text-\[10px\] { font-size: 12.5px !important; }
-  .fixed-table select, .fixed-table input:not([type="checkbox"]) { font-size: 14px !important; max-width: 100%; }
+  /* 發票登錄、流水帳清單：欄寬固定、每列至少一樣高；字再大一點（主要文字 16px、小字 14px），全部置中 */
+  .fixed-table { table-layout: fixed; font-size: 16px; }
+  .fixed-table > thead > tr > th { font-size: 15px; height: 46px; vertical-align: middle; text-align: center !important; }
+  .fixed-table > tbody > tr > td { height: 52px; vertical-align: middle; overflow: hidden; overflow-wrap: anywhere; text-align: center !important; }
+  .fixed-table > tfoot > tr > td { text-align: center !important; }
+  .fixed-table td .flex, .fixed-table th .flex { justify-content: center; }
+  .fixed-table .led-inv-grid { justify-content: center; }
+  .fixed-table > tbody > tr.month-head > td, .fixed-table > tbody > tr.detail-row > td, .fixed-table > tbody > tr.edit-row > td { height: auto; overflow: visible; text-align: left !important; }
+  .fixed-table .text-xs { font-size: 14px !important; }
+  .fixed-table .text-\[11px\], .fixed-table .text-\[10px\] { font-size: 13.5px !important; }
+  .fixed-table select, .fixed-table input:not([type="checkbox"]) { font-size: 15px !important; max-width: 100%; }
   .fixed-table .led-cat-input { width: 100% !important; }
+  /* 主畫面的灰色字加深，小字也看得清楚（側邊欄是深底，不套用） */
+  main .text-slate-400 { color: #5b6b7f !important; }
+  main .text-slate-500 { color: #475569 !important; }
+  main .fixed-table .text-slate-300 { color: #8a99ab !important; }
   /* 清單裡每個月開頭的小標題列 */
   .grid-table > tbody > tr.month-head > td { background-color: #e9edf2; color: #334155; border-top: 1px solid #cdd6e0; border-bottom: 1px solid #cdd6e0; border-right: 0; }
-  .grid-table > tbody > tr.month-head > td .text-xs { color: #64748b; }
+  .grid-table > tbody > tr.month-head > td .text-xs { color: #475569; }
   /* 有拆分的流水：每項明細一列，整組上下用較深的框線和別筆分開 */
   .ledger-table > tbody > tr.group-first > td { border-top: 2px solid #c5cfdb; }
   .ledger-table > tbody > tr.group-last > td { border-bottom: 2px solid #c5cfdb; }
