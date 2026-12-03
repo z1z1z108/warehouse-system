@@ -20,12 +20,13 @@ const FIN_PAGES = [
   { page: "fin-invoices", icon: "📄", label: "發票登錄" },
   { page: "fin-ledger", icon: "📒", label: "流水帳" },
   { page: "fin-ar", icon: "💳", label: "應收帳款" },
+  { page: "fin-imports", icon: "📥", label: "匯入資料" },
   { page: "fin-accounts", icon: "🏦", label: "銀行帳戶" },
   { page: "fin-loans", icon: "🏛", label: "貸款管理" },
   { page: "fin-reports", icon: "📊", label: "財務報表" },
 ];
 // 子頁面在側邊欄要亮起的父項目
-const FIN_PARENT = { "fin-entry-edit": "fin-ledger", "fin-entry-split": "fin-ledger", "fin-reconcile": "fin-ledger", "fin-import": "fin-ledger", "fin-loan-detail": "fin-loans", "fin-ar-detail": "fin-ar" };
+const FIN_PARENT = { "fin-entry-edit": "fin-ledger", "fin-entry-split": "fin-ledger", "fin-reconcile": "fin-ledger", "fin-import": "fin-imports", "fin-loan-detail": "fin-loans", "fin-ar-detail": "fin-ar" };
 
 // 流水帳類別（順序照公司原本的分類）。「代收轉付」和借款類可收可付，所以收入、支出兩邊都列。
 const FIN_LOAN_PARTY_CATEGORIES = ["借款或還款", "發哥外部借款還款", "李媽媽借款或還款", "黃爸借款或還款", "謝叔借款或還款", "其他人借款或還款"];
@@ -301,6 +302,7 @@ function financeTitle() {
     case "fin-entry-split": return "拆分流水明細";
     case "fin-reconcile": return "核對流水帳";
     case "fin-import": return "匯入銀行對帳單";
+    case "fin-imports": return "匯入資料";
     case "fin-accounts": return "銀行帳戶";
     case "fin-loans": return "貸款管理";
     case "fin-loan-detail": return `${db.finance.loans.find(l => l.id === view.finLoanId)?.name || "貸款"}－扣款核對`;
@@ -320,6 +322,7 @@ function renderFinancePage() {
     case "fin-entry-split": return finRenderEntrySplit();
     case "fin-reconcile": return finRenderReconcile();
     case "fin-import": return finRenderImport();
+    case "fin-imports": return finRenderImportCenter();
     case "fin-accounts": return finRenderAccounts();
     case "fin-loans": return finRenderLoans();
     case "fin-loan-detail": return finRenderLoanDetail();
@@ -338,6 +341,7 @@ function bindFinancePage() {
     case "fin-entry-split": return finBindEntrySplit();
     case "fin-reconcile": return finBindReconcile();
     case "fin-import": return finBindImport();
+    case "fin-imports": return finBindImportCenter();
     case "fin-accounts": return finBindAccounts();
     case "fin-loans": return finBindLoans();
     case "fin-loan-detail": return finBindLoanDetail();
@@ -767,8 +771,6 @@ function finRenderInvoices() {
     <div id="inv-form-body" class="${finInvFormCollapsed && !editing ? "hidden" : ""}">${formFields}</div>
   </div>`}
 
-  ${finRenderInvImport(mode)}
-  ${isSales ? "" : finRenderAcctPaste()}
 
   <div class="bg-white rounded-xl shadow-sm p-4 mb-3">
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
@@ -1040,8 +1042,6 @@ function finBindInvoices() {
   $("inv-col-clear")?.addEventListener("click", () => { finInvColFilters[mode] = finInvNewColFilter(); render(); });
   bindColumnFilters();
   finBindMonthBar();
-  finBindInvImport(mode);
-  if (mode === "purchase") finBindAcctPaste();
   $("inv-export-btn").onclick = () => {
     const st = finSettlement();
     const pays = finInvoicePayments();

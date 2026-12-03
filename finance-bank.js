@@ -587,7 +587,6 @@ function finRenderLedger() {
     <div class="flex items-center justify-between mb-3">
       <p class="font-semibold text-sm text-slate-700">新增流水</p>
       <div class="flex gap-2">
-        <button id="led-import-btn" class="border rounded-lg text-sm px-3 py-1.5 hover:bg-slate-100">⬆ 匯入銀行對帳單</button>
         <button id="led-auto-btn" class="border rounded-lg text-sm px-3 py-1.5 hover:bg-slate-100" title="金額和發票未核對餘額完全相同，且只有一張候選時才配對">⚡ 自動配對發票</button>
       </div>
     </div>
@@ -658,8 +657,6 @@ function finRenderLedger() {
     </details>
   </div>
 
-  ${typeof finRenderLedImport === "function" ? finRenderLedImport() : ""}
-
   <div class="bg-white rounded-xl shadow-sm p-4 mb-3">
     <div class="grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
       <div>
@@ -729,7 +726,7 @@ function finRenderLedger() {
   <div class="bg-white rounded-xl shadow-sm overflow-x-auto" style="${String(colMenu.id || "").startsWith("fled:") ? "min-height: 340px;" : ""}">
     ${(() => {
       // 欄寬固定（px）：勾選、編號、日期、類別、內容、發票號碼、銷項、進項、互匯、手續費、備註、收款方、核對、操作
-      const w = [44, 130, 84, 180, 230, 270, 116, 116, 116, 84, 150, 140, 120, 210];
+      const w = [44, 130, 84, 180, 230, 150, 116, 116, 116, 84, 150, 140, 120, 210];
       return `<table class="grid-table ledger-table fixed-table w-full" style="min-width: ${w.reduce((s, x) => s + x, 0)}px"><colgroup>${w.map(x => `<col style="width:${x}px">`).join("")}</colgroup>`;
     })()}
       <thead class="bg-slate-100 text-slate-600 text-left">
@@ -738,7 +735,7 @@ function finRenderLedger() {
           ${colTh("date", "匯款日期", "date", { from: cf.dateFrom, to: cf.dateTo, fromKey: "dateFrom", toKey: "dateTo", years: [...new Set(db.finance.ledger.map(x => x.date && x.date.slice(0, 4)).filter(Boolean))] })}
           ${colTh("categories", "項目類別", "list", { options: listOptions(v => v.category), selected: cf.categories })}
           ${colTh("contentQuery", "內容", "text", { value: cf.contentQuery }, "min-width: 9rem")}
-          ${colTh("invQuery", "發票號碼", "text", { value: cf.invQuery }, "min-width: 15rem")}
+          ${colTh("invQuery", "發票號碼", "text", { value: cf.invQuery })}
           <th class="px-3 py-2 text-right whitespace-nowrap">銷項（支出）</th><th class="px-3 py-2 text-right whitespace-nowrap">進項（收入）</th><th class="px-3 py-2 text-right whitespace-nowrap">互匯未實際扣</th><th class="px-3 py-2 text-right whitespace-nowrap">手續費</th>
           ${colTh("noteQuery", "備註", "text", { value: cf.noteQuery }, "min-width: 5rem")}
           ${colTh("parties", "收款方", "list", { options: listOptions(v => v.party), selected: cf.parties }, "min-width: 7rem")}
@@ -964,7 +961,6 @@ function finBindLedger() {
     finSave();
   };
   updateJudge();
-  $("led-import-btn").onclick = () => finStartImport(finLedgerFilter.account || "");
   $("led-auto-btn").onclick = () => {
     const r = finAutoMatch();
     saveDB(db);
@@ -978,7 +974,6 @@ function finBindLedger() {
   bf("led-f-account", "account"); bf("led-f-type", "type"); bf("led-f-category", "category"); bf("led-f-recon", "recon"); bf("led-f-month", "month"); bf("led-f-q", "q");
   $("led-f-clear").onclick = () => { finLedgerFilter = { account: "", type: "", category: "", recon: "", month: "", q: "" }; finLedColFilter = finLedNewColFilter(); resetPage(); render(); };
   $("led-col-clear")?.addEventListener("click", () => { finLedColFilter = finLedNewColFilter(); resetPage(); render(); });
-  if (typeof finBindLedImport === "function") finBindLedImport();
   finBindMonthBar(resetPage);
   bindColumnFilters();
   $("led-prev")?.addEventListener("click", () => { if (finLedgerPage > 0) { finLedgerPage--; render(); document.querySelector("main").scrollTop = 0; } });
@@ -2452,7 +2447,7 @@ function finLedgerGroupHtml(e, o) {
   const detail = it => {
     if (it.kind === "split") {
       const x = it.x, r = finSplitToRow(x);
-      const payee = r.payee && r.payee !== e.counterparty ? `<div class="text-xs text-slate-400">收款：${finEsc(r.payee)}</div>` : "";
+      const payee = "";   // 收款方已經在「收款方」欄，內容欄不再重複顯示
       return `
         <td class="px-3 py-1.5 whitespace-nowrap">${finEsc(r.category || e.category) || "未分類"}</td>
         <td class="px-3 py-1.5">${finEsc(r.item) || dash}${r.vendor ? `<div class="text-xs text-slate-400">${finEsc(r.vendor)}</div>` : ""}${payee}</td>

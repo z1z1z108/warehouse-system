@@ -773,3 +773,43 @@ function finBindLedImport() {
     }, { okLabel: "復原", danger: true });
   });
 }
+
+// ============================================================
+// 匯入資料（獨立的工作頁面）：所有匯入功能都放這裡，不放在發票登錄、流水帳、應收帳款的畫面裡
+// ============================================================
+let finImportTab = "bank";
+const FIN_IMPORT_TABS = [
+  { id: "bank", label: "銀行對帳單", hint: "匯入銀行下載的對帳單檔案，每一筆變成流水帳的一筆流水" },
+  { id: "ledrec", label: "帳戶紀錄 → 流水帳", hint: "貼上公司原本的帳戶紀錄：調整已有流水的項目類別，或整批匯入流水和發票" },
+  { id: "invrec", label: "帳戶紀錄 → 發票登錄", hint: "貼上一筆匯款付很多張發票的帳戶紀錄，每列登錄成一張發票並自動連到那筆流水" },
+  { id: "purchase", label: "進項發票", hint: "匯入廠商開給我們的發票（Excel／CSV／直接貼上）" },
+  { id: "sales", label: "銷項發票（應收帳款）", hint: "匯入開給客戶的發票（Excel／CSV／直接貼上）" },
+];
+function finRenderImportCenter() {
+  const tab = FIN_IMPORT_TABS.find(t => t.id === finImportTab) || FIN_IMPORT_TABS[0];
+  // 在這一頁一律展開，不用再按一次
+  if (tab.id === "ledrec") finLedImport.open = true;
+  if (tab.id === "invrec") finAcctPaste.open = true;
+  if (tab.id === "purchase" || tab.id === "sales") finInvImportStates[tab.id].open = true;
+  const body = tab.id === "bank" ? `
+    <div class="bg-white rounded-xl shadow-sm p-6 mb-4">
+      <p class="text-sm text-slate-700 mb-3">從銀行網站下載對帳單（Excel／CSV），選擇檔案後確認每一筆的日期、金額、摘要，就會加到流水帳。會自動判斷手續費和自己帳戶之間的轉帳，重複的會略過。</p>
+      <button type="button" id="imp-bank-btn" class="bg-slate-800 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-slate-700">⬆ 開始匯入銀行對帳單</button>
+    </div>`
+    : tab.id === "ledrec" ? finRenderLedImport()
+    : tab.id === "invrec" ? finRenderAcctPaste()
+    : finRenderInvImport(tab.id);
+  return `
+  <div class="flex flex-wrap gap-2 mb-2">
+    ${FIN_IMPORT_TABS.map(t => `<button type="button" class="imp-tab rounded-lg border px-3 py-1.5 text-sm ${t.id === tab.id ? "bg-slate-800 text-white border-slate-800" : "bg-white hover:bg-slate-100 text-slate-700"}" data-tab="${t.id}" aria-pressed="${t.id === tab.id}">${t.label}</button>`).join("")}
+  </div>
+  <p class="text-sm text-slate-600 mb-4">${finEsc(tab.hint)}</p>
+  ${body}`;
+}
+function finBindImportCenter() {
+  document.querySelectorAll(".imp-tab").forEach(b => { b.onclick = () => { finImportTab = b.dataset.tab; render(); }; });
+  document.getElementById("imp-bank-btn")?.addEventListener("click", () => finStartImport(""));
+  if (finImportTab === "ledrec") finBindLedImport();
+  if (finImportTab === "invrec") finBindAcctPaste();
+  if (finImportTab === "purchase" || finImportTab === "sales") finBindInvImport(finImportTab);
+}
