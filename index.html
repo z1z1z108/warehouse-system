@@ -46,6 +46,12 @@
   .fixed-table .text-\[11px\], .fixed-table .text-\[10px\] { font-size: 13.5px !important; }
   .fixed-table select, .fixed-table input:not([type="checkbox"]) { font-size: 15px !important; max-width: 100%; }
   .fixed-table .led-cat-input { width: 100% !important; }
+  /* 視窗縮小時：主畫面內容保持最小寬度，不夠顯示就出現左右捲軸，不把文字擠成一個字一行 */
+  main { min-width: 0; }
+  main > * { min-width: 1100px; }
+  /* 表單欄位名稱（發票日期、憑證類別…）：字大一點、接近黑色，和輸入框分得清楚 */
+  main label.text-xs, main label > span.text-xs { font-size: 14px !important; color: #1e293b !important; font-weight: 500; }
+  main form thead, #inv-form-body thead, .inline-edit-box thead { color: #334155; }
   /* 主畫面的灰色字加深，小字也看得清楚（側邊欄是深底，不套用） */
   main .text-slate-400 { color: #5b6b7f !important; }
   main .text-slate-500 { color: #475569 !important; }
