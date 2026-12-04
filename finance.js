@@ -809,61 +809,82 @@ function finRenderInvoices() {
     ${(() => {
       // 欄寬固定（px）：表格寬度不夠時整張可以左右捲，格子大小不會因內容忽大忽小
       // 應收帳款：客戶放在前面（取代類別那一欄），後面就不再有客戶欄
-      const w = [56, 120, 112, 150, ...(isSales ? [] : [104]), isSales ? 200 : 150, 230, 104, 90, 116, ...(isSales ? [116, 116] : []), 104, 120, ...(isSales ? [] : [112, 190, 120]), 170, 210];
+      // 發票登錄（進項）欄位順序：序、支出單號、發票日期、類別、品項、未稅額、稅額、含稅額、憑證類別、發票號碼、付款方式、付款日期、收款方、開立公司
+      const w = isSales
+        ? [56, 120, 112, 150, 200, 230, 104, 90, 116, 116, 116, 104, 120, 170, 210]
+        : [56, 120, 112, 150, 230, 104, 90, 116, 104, 150, 120, 112, 130, 190, 210];
       return `<table class="grid-table fixed-table w-full" style="min-width: ${w.reduce((s, x) => s + x, 0)}px"><colgroup>${w.map(x => `<col style="width:${x}px">`).join("")}</colgroup>`;
     })()}
       <thead class="text-slate-600 text-left">
         <tr class="whitespace-nowrap">
           <th class="${stickyTh} text-right">序</th>
+          ${isSales ? `
           ${colTh("noQuery", "流水編號", "text", { value: colF.noQuery })}
           ${colTh("date", "日期", "date", { from: colF.dateFrom, to: colF.dateTo, fromKey: "dateFrom", toKey: "dateTo", years: [...new Set(db.finance.invoices.map(x => x.date && x.date.slice(0, 4)).filter(Boolean))] })}
           ${colTh("numberQuery", "發票號碼", "text", { value: colF.numberQuery })}
-          ${isSales ? "" : renderSortHeader("finv", "voucher", "憑證類別", sortNow, `${stickyTh} whitespace-nowrap`)}
-          ${isSales ? colTh("parties", "客戶", "list", { options: listOptions(v => v.party), selected: colF.parties }) : colTh("categories", "類別", "list", { options: listOptions(v => v.category), selected: colF.categories })}
+          ${colTh("parties", "客戶", "list", { options: listOptions(v => v.party), selected: colF.parties })}
           ${colTh("itemQuery", "品項", "text", { value: colF.itemQuery })}
-          ${[["amount", "未稅"], ["tax", "稅額"], ["total", "含稅總額"], ...(isSales ? [["expected", "預計收款日"], ["received", "收款日期"]] : []), ["paid", isSales ? "收款款項" : "已核對"]].map(([k, l]) => renderSortHeader("finv", k, l, sortNow, `${stickyTh} ${k === "expected" || k === "received" ? "" : "text-right"}`)).join("")}
+          ${[["amount", "未稅"], ["tax", "稅額"], ["total", "含稅總額"], ["expected", "預計收款日"], ["received", "收款日期"], ["paid", "收款款項"]].map(([k, l]) => renderSortHeader("finv", k, l, sortNow, `${stickyTh} ${k === "expected" || k === "received" ? "" : "text-right"}`)).join("")}
           ${colTh("statuses", "狀態", "list", { options: listOptions(v => v.status), selected: colF.statuses })}
-          ${isSales ? "" : renderSortHeader("finv", "payDate", "付款日期", sortNow, `${stickyTh} whitespace-nowrap`)}
-          ${isSales ? "" : colTh("parties", "廠商", "list", { options: listOptions(v => v.party), selected: colF.parties })}
-          ${isSales ? "" : colTh("payees", "收款方", "list", { options: listOptions(v => v.payee), selected: colF.payees || (colF.payees = []) })}
-          ${colTh("noteQuery", "備註", "text", { value: colF.noteQuery })}
+          ${colTh("noteQuery", "備註", "text", { value: colF.noteQuery })}` : `
+          ${colTh("noQuery", "支出單號", "text", { value: colF.noQuery })}
+          ${colTh("date", "發票日期", "date", { from: colF.dateFrom, to: colF.dateTo, fromKey: "dateFrom", toKey: "dateTo", years: [...new Set(db.finance.invoices.map(x => x.date && x.date.slice(0, 4)).filter(Boolean))] })}
+          ${colTh("categories", "類別", "list", { options: listOptions(v => v.category), selected: colF.categories })}
+          ${colTh("itemQuery", "品項", "text", { value: colF.itemQuery })}
+          ${[["amount", "未稅額"], ["tax", "稅額"], ["total", "含稅額"]].map(([k, l]) => renderSortHeader("finv", k, l, sortNow, `${stickyTh} text-right`)).join("")}
+          ${renderSortHeader("finv", "voucher", "憑證類別", sortNow, `${stickyTh} whitespace-nowrap`)}
+          ${colTh("numberQuery", "發票號碼", "text", { value: colF.numberQuery })}
+          ${colTh("statuses", "付款方式", "list", { options: listOptions(v => v.status), selected: colF.statuses })}
+          ${renderSortHeader("finv", "payDate", "付款日期", sortNow, `${stickyTh} whitespace-nowrap`)}
+          ${colTh("payees", "收款方", "list", { options: listOptions(v => v.payee), selected: colF.payees || (colF.payees = []) })}
+          ${colTh("parties", "開立公司", "list", { options: listOptions(v => v.party), selected: colF.parties })}`}
           <th class="${stickyTh} right-0 z-30 border-l"></th>
         </tr>
       </thead>
       <tbody>
         ${rows.map((i, n) => { const open = finInvExpanded.has(i.id); const isEdit = inlineEdit && i.id === editing.id;
           const m = (i.date || "").slice(0, 7);
-          const head = byDate && m && (n === 0 || (rows[n - 1].date || "").slice(0, 7) !== m) ? finMonthHeadRow(m, isSales ? 15 : 17, `${monthSum[m].n} 張，含稅合計 ${finMoney(monthSum[m].total)}`) : "";
+          const head = byDate && m && (n === 0 || (rows[n - 1].date || "").slice(0, 7) !== m) ? finMonthHeadRow(m, 15, `${monthSum[m].n} 張，含稅合計 ${finMoney(monthSum[m].total)}`) : "";
           return head + `
           <tr class="inv-row data-row ${n % 2 ? "row-alt" : ""} ${isEdit ? "row-editing" : ""} cursor-pointer" data-id="${finEsc(i.id)}" data-row-id="${finEsc(i.id)}">
             <td class="px-3 py-2 text-right text-xs text-slate-400">${n + 1}</td>
+            ${isSales ? `
             <td class="px-3 py-2">${finInvNoCell(pays[i.id], i)}</td>
             <td class="px-3 py-2 text-slate-500 whitespace-nowrap">${finEsc(i.date)}</td>
             <td class="px-3 py-2 font-mono whitespace-nowrap">${finEsc(i.number) || "-"}</td>
-            ${isSales ? "" : `<td class="px-3 py-2 whitespace-nowrap">${finEsc(i.voucherType) || "-"}</td>`}
-            ${isSales ? `<td class="px-3 py-2 font-medium">${finEsc(finPartyName(i))}</td>` : `<td class="px-3 py-2 whitespace-nowrap">${finEsc(i.category) || "-"}</td>`}
+            <td class="px-3 py-2 font-medium">${finEsc(finPartyName(i))}</td>
             <td class="px-3 py-2">${(i.items || []).length ? `${finEsc(i.items[0].name)}${i.items.length > 1 ? ` 等 ${i.items.length} 項` : ""}` : "-"}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.amount)}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.tax)}</td>
             <td class="px-3 py-2 text-right font-semibold whitespace-nowrap">${finMoney(i.total)}</td>
-            ${isSales ? `<td class="px-3 py-2 whitespace-nowrap ${i.expectedDate && i.expectedDate < todayISO() && st[i.id].outstanding > 0 ? "text-rose-600 font-semibold" : "text-slate-600"}" title="${i.expectedDate && i.expectedDate < todayISO() && st[i.id].outstanding > 0 ? "已過預計收款日還沒收齊" : ""}">${finEsc(i.expectedDate) || "-"}</td><td class="px-3 py-2 whitespace-nowrap text-slate-600">${finEsc(finInvReceivedDate(i, pays[i.id])) || "-"}</td>` : ""}
+            <td class="px-3 py-2 whitespace-nowrap ${i.expectedDate && i.expectedDate < todayISO() && st[i.id].outstanding > 0 ? "text-rose-600 font-semibold" : "text-slate-600"}" title="${i.expectedDate && i.expectedDate < todayISO() && st[i.id].outstanding > 0 ? "已過預計收款日還沒收齊" : ""}">${finEsc(i.expectedDate) || "-"}</td><td class="px-3 py-2 whitespace-nowrap text-slate-600">${finEsc(finInvReceivedDate(i, pays[i.id])) || "-"}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(st[i.id].paid)}</td>
             <td class="px-3 py-2">${finStatusBadge(st[i.id].status)}</td>
-            ${isSales ? "" : `<td class="px-3 py-2 whitespace-nowrap">${finEsc(i.payDate) || "-"}</td>`}
-            ${isSales ? "" : `<td class="px-3 py-2">${finEsc(finPartyName(i))}</td>`}
-            ${isSales ? "" : `<td class="px-3 py-2">${finEsc(i.payee) || `<span class="text-slate-300">-</span>`}</td>`}
-            <td class="px-3 py-2 text-slate-500">${finEsc(i.note) || "-"}</td>
+            <td class="px-3 py-2 text-slate-500">${finEsc(i.note) || "-"}</td>` : `
+            <td class="px-3 py-2">${finInvNoCell(pays[i.id], i)}</td>
+            <td class="px-3 py-2 text-slate-500 whitespace-nowrap">${finEsc(i.date)}</td>
+            <td class="px-3 py-2 whitespace-nowrap">${finEsc(i.category) || "-"}</td>
+            <td class="px-3 py-2">${(i.items || []).length ? `${finEsc(i.items[0].name)}${i.items.length > 1 ? ` 等 ${i.items.length} 項` : ""}` : "-"}</td>
+            <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.amount)}</td>
+            <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.tax)}</td>
+            <td class="px-3 py-2 text-right font-semibold whitespace-nowrap">${finMoney(i.total)}</td>
+            <td class="px-3 py-2 whitespace-nowrap">${finEsc(i.voucherType) || "-"}</td>
+            <td class="px-3 py-2 font-mono whitespace-nowrap">${finEsc(i.number) || "-"}</td>
+            <td class="px-3 py-2">${finStatusBadge(st[i.id].status)}</td>
+            <td class="px-3 py-2 whitespace-nowrap">${finEsc(i.payDate) || "-"}</td>
+            <td class="px-3 py-2">${finEsc(i.payee) || `<span class="text-slate-300">-</span>`}</td>
+            <td class="px-3 py-2">${finEsc(finPartyName(i))}</td>`}
             <td class="px-3 py-2 text-right whitespace-nowrap sticky right-0 bg-white border-l">${(i.items || []).length <= 1 ? "" : `<button type="button" class="inv-toggle text-xs text-blue-600 hover:underline mr-2" aria-expanded="${open}"><span class="inv-chevron">${open ? "▾" : "▸"}</span> 明細${(i.items || []).length ? `（${i.items.length}）` : ""}</button>`}<button data-id="${finEsc(i.id)}" class="inv-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button><button data-id="${finEsc(i.id)}" class="inv-del-btn text-rose-500 hover:underline text-xs">刪除</button></td>
           </tr>
           <tr class="${open ? "" : "hidden"} detail-row">
-            <td colspan="${isSales ? 15 : 17}" class="px-4 py-3">${finInvDetailHtml(i, pays[i.id])}</td>
+            <td colspan="${15}" class="px-4 py-3">${finInvDetailHtml(i, pays[i.id])}</td>
           </tr>
-          ${isEdit ? `<tr class="edit-row"><td colspan="${isSales ? 15 : 17}" class="px-4 py-4">
+          ${isEdit ? `<tr class="edit-row"><td colspan="${15}" class="px-4 py-4">
             <div class="inline-edit-box sticky left-0">
               <p class="font-semibold text-sm text-slate-700 mb-3">編輯發票：${finEsc(editing.number) || "未填號碼"}</p>
               ${formFields}
             </div>
-          </td></tr>` : ""}`; }).join("") || `<tr><td colspan="${isSales ? 15 : 17}" class="px-4 py-8 text-center text-slate-400">${isSales ? "尚無銷項發票" : "尚無發票"}</td></tr>`}
+          </td></tr>` : ""}`; }).join("") || `<tr><td colspan="${15}" class="px-4 py-8 text-center text-slate-400">${isSales ? "尚無銷項發票" : "尚無發票"}</td></tr>`}
       </tbody>
     </table>
   </div>`;

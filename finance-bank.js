@@ -1125,6 +1125,7 @@ function finBindLedger() {
     };
   });
   document.querySelectorAll(".led-split-btn").forEach(b => { b.onclick = () => { finSplitDraft = null; navigateTo({ page: "fin-entry-split", finEntryId: b.dataset.id }); }; });
+  document.querySelectorAll(".led-unsplit-btn").forEach(b => { b.onclick = () => { const e = db.finance.ledger.find(x => x.id === b.dataset.id); if (e) finDeleteSplits(e, () => finRenderKeepScroll()); }; });
   // 拆分明細裡對應到的發票：到發票登錄（銷項到應收帳款）只列出那張發票並展開
   document.querySelectorAll(".sp-inv-link").forEach(b => { b.onclick = () => finShowInvoice(b.dataset.inv); });
   // 編輯：在清單那一列下方展開表單（再按一次收起）
@@ -1423,6 +1424,7 @@ function finRenderEntrySplit() {
     <div class="mt-4">
       <button id="sp-save-btn" class="bg-slate-800 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-slate-700">儲存拆分</button>
       <button id="sp-cancel-btn" class="border rounded-lg px-4 py-2 text-sm hover:bg-slate-100 ml-2">返回</button>
+      ${(e.splits || []).length ? `<button id="sp-delete-btn" class="border border-rose-200 text-rose-600 rounded-lg px-4 py-2 text-sm hover:bg-rose-50 ml-2">刪除全部拆分</button>` : ""}
       <p id="sp-msg" class="text-xs hidden mt-2"></p>
     </div>
   </div>`;
@@ -1529,6 +1531,7 @@ function finBindEntrySplit() {
     $("sp-paste").value = "";
   };
   $("sp-cancel-btn").onclick = () => { finSplitDraft = null; goBack(); };
+  $("sp-delete-btn")?.addEventListener("click", () => finDeleteSplits(e, () => { finSplitDraft = null; scrollToRowId = e.id; goBack(); }));
   $("sp-save-btn").onclick = () => {
     const fail = msg => showMsg("sp-msg", msg, true);
     const splits = [];
@@ -1538,7 +1541,7 @@ function finBindEntrySplit() {
       const t = k => String(r[k] ?? "").trim();
       const hasText = ["number", "vendor", "payee", "item", "net", "amount", "note"].some(k => t(k));
       if (!hasText) continue;   // 整筆空白的略過
-      if (!t("vendor") && !t("payee") && !t("item")) return fail(`第 ${n + 1} 筆請至少填廠商、收款方或品項其中一項`);
+      if (t("category") !== "手續費" && !t("vendor") && !t("payee") && !t("item")) return fail(`第 ${n + 1} 筆請至少填廠商、收款方或品項其中一項`);
       const amount = finParseAmount(r.amount, false);
       if (amount === null) return fail(`第 ${n + 1} 筆的含稅總額請輸入大於 0 的整數`);
       const net = t("net") === "" ? amount : finParseAmount(r.net, true);
@@ -1559,18 +1562,47 @@ function finBindEntrySplit() {
     const sum = splits.reduce((s, x) => s + x.amount, 0);
     if (sum + allocated > e.amount) return fail(`拆分合計 ${finMoney(sum)}${allocated ? ` 加上已核對發票 ${finMoney(allocated)}` : ""} 超過這筆流水的金額 ${finMoney(e.amount)}`);
     const prevSplits = e.splits || [];
-    if (splits.length) { e.splits = splits; finLedgerExpanded.add(e.id); } else delete e.splits;
-    // 已經對應到發票登錄的拆分明細，這次自己改了類別，發票的類別也跟著改，兩邊保持一致
-    splits.forEach(x => {
-      const before = prevSplits.find(o => o.id && o.id === x.id);
-      if (!before || !before.invoiceId || before.category === x.category || !x.category) return;
-      const inv = db.finance.invoices.find(i => i.id === x.invoiceId);
-      if (inv && finNormInvNo(inv.number) === finNormInvNo(x.number)) inv.category = x.category;
-    });
-    vendorsToRemember.forEach(finRememberVendor);
-    saveDB(db);
-    finSplitDraft = null;
-    scrollToRowId = e.id; goBack();
+    const commit = finalSplits => {
+      if (finalSplits.length) { e.splits = finalSplits; finLedgerExpanded.add(e.id); } else delete e.splits;
+      // 已經對應到發票登錄的拆分明細，這次自己改了類別，發票的類別也跟著改，兩邊保持一致
+      finalSplits.forEach(x => {
+        const before = prevSplits.find(o => o.id && o.id === x.id);
+        if (!before || !before.invoiceId || before.category === x.category || !x.category) return;
+        const inv = db.finance.invoices.find(i => i.id === x.invoiceId);
+        if (inv && finNormInvNo(inv.number) === finNormInvNo(x.number)) inv.category = x.category;
+      });
+      vendorsToRemember.forEach(finRememberVendor);
+      saveDB(db);
+      finSplitDraft = null;
+      scrollToRowId = e.id; goBack();
+    };
+    // 拆出來的「手續費」（沒有發票號碼）：建議改記到這筆流水的手續費欄，流水金額扣掉手續費。
+    // 例：104,621 拆成 費用 104,611＋手續費 10 → 流水金額 104,611、手續費 10。
+    // 剩下只有一筆、金額剛好等於流水金額時，就不用拆分了：類別、內容（品項）、發票號碼直接回到這筆流水
+    const feeRows = e.type === "expense" ? splits.filter(x => x.category === "手續費" && !x.number) : [];
+    if (!feeRows.length) return commit(splits);
+    const feeSum = feeRows.reduce((s, x) => s + x.amount, 0);
+    const rest = splits.filter(x => !feeRows.includes(x));
+    const toFee = () => {
+      e.amount -= feeSum;
+      e.fee = (Number(e.fee) || 0) + feeSum;
+      if (rest.length === 1 && rest[0].amount === e.amount && !allocated) {
+        const s = rest[0];
+        if (s.category) e.category = s.category;
+        if (!e.content && s.item) e.content = s.item;
+        if (!e.counterparty && (s.payee || s.vendor)) e.counterparty = s.payee || s.vendor;
+        if (s.note) e.note = [e.note, s.note].filter(Boolean).join(" ");
+        const inv = s.number && db.finance.invoices.find(i => i.kind === "purchase" && finNormInvNo(i.number) === finNormInvNo(s.number));
+        if (inv) e.allocations = [...(e.allocations || []), { invoiceId: inv.id, amount: Math.min(e.amount, inv.total) }];
+        else if (s.number) e.note = [e.note, `發票 ${s.number}`].filter(Boolean).join(" ");
+        return commit([]);
+      }
+      commit(rest);
+    };
+    appChoice(`拆分裡有手續費 ${finMoney(feeSum)}。\n\n建議改記到這筆流水的「手續費」欄：流水金額 ${finMoney(e.amount)} → ${finMoney(e.amount - feeSum)}，手續費 ${finMoney((Number(e.fee) || 0) + feeSum)}。${rest.length === 1 && rest[0].amount === e.amount - feeSum && !allocated ? "\n剩下的費用只有一筆，會直接回到這筆流水，不用再拆分。" : ""}`, [
+      { label: "記到手續費欄（建議）", onClick: toFee },
+      { label: "保留成拆分明細", onClick: () => commit(splits) },
+    ]);
   };
   totals();
 }
@@ -2494,9 +2526,23 @@ function finLedgerGroupHtml(e, o) {
       <td class="px-3 py-1.5">${finEsc(payeeOf(it))}</td>
       <td class="px-3 py-1.5">${first ? finReconBadge(rs) : ""}</td>
       <td class="px-3 py-1.5 text-right whitespace-nowrap sticky right-0 bg-white border-l">${first ? `
-        <button data-id="${finEsc(e.id)}" class="led-recon-btn text-blue-600 hover:underline text-xs mr-2" title="連結發票或貸款">核對</button><button data-id="${finEsc(e.id)}" class="led-split-btn text-blue-600 hover:underline text-xs mr-2">拆分</button><button data-id="${finEsc(e.id)}" class="led-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button>
+        <button data-id="${finEsc(e.id)}" class="led-recon-btn text-blue-600 hover:underline text-xs mr-2" title="連結發票或貸款">核對</button><button data-id="${finEsc(e.id)}" class="led-split-btn text-blue-600 hover:underline text-xs mr-2">拆分</button><button data-id="${finEsc(e.id)}" class="led-unsplit-btn text-amber-700 hover:underline text-xs mr-2" title="把這筆流水的拆分明細全部刪掉">刪除拆分</button><button data-id="${finEsc(e.id)}" class="led-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button>
         <button data-id="${finEsc(e.id)}" class="led-del-btn text-rose-500 hover:underline text-xs">刪除</button>` : ""}
       </td>
     </tr>`;
   }).join("");
+}
+
+// 刪除一筆流水的全部拆分明細：拆分裡對應到的發票會自動解除連結（發票的付款方式、支出單號還原），
+// 明細編號不會再發出去（splitSeq 保留）
+function finDeleteSplits(e, done) {
+  const n = (e.splits || []).length;
+  if (!n) return;
+  const linked = (e.splits || []).filter(x => x.invoiceId).length;
+  appConfirm(`確定要刪除 ${e.no || e.date} 的 ${n} 筆拆分明細嗎？${linked ? `\n其中 ${linked} 筆對應到發票登錄的發票，會一起解除連結。` : ""}\n刪除後這筆流水恢復成一筆，金額不變。`, () => {
+    delete e.splits;
+    finLedgerExpanded.delete(e.id);
+    saveDB(db);
+    if (done) done();
+  }, { okLabel: "刪除拆分", danger: true });
 }
