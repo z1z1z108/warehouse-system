@@ -379,6 +379,23 @@ function syncLinkedVendorsAndCategories(f) {
     if (!e.category && only("category")) e.category = only("category");
     if (e.category) invs.forEach(i => { if (!i.category) i.category = e.category; });
   });
+  // 應收帳款：收入流水核對上銷項發票時，流水的收款方（公司名稱，去掉統編）帶入發票的客戶。
+  // 記住是哪筆流水、哪個名稱帶入的；之後發票上手動改客戶就保留，直到流水的收款方改了或連到別筆流水才再帶入
+  const stripTaxId = name => String(name || "").replace(/[\s(（]*\d{8}[)）]?/g, " ").replace(/\s+/g, " ").trim();
+  f.ledger.forEach(e => {
+    if (e.type !== "income") return;
+    const links = [...(e.allocations || []).map(a => ({ invoiceId: a.invoiceId, party: e.counterparty })),
+      ...(e.splits || []).filter(x => x.invoiceId).map(x => ({ invoiceId: x.invoiceId, party: x.payee || x.vendor || e.counterparty }))];
+    links.forEach(l => {
+      const inv = invById[l.invoiceId];
+      const name = stripTaxId(l.party);
+      if (!inv || inv.kind !== "sales" || !name) return;
+      const tag = e.id + "|" + name;
+      if (inv.customerFromLedger === tag) return;
+      inv.customer = name;
+      inv.customerFromLedger = tag;
+    });
+  });
   // 拆分明細對應的發票：發票空白的廠商、類別、專案由明細帶入
   f.ledger.forEach(e => (e.splits || []).forEach(x => {
     const inv = x.invoiceId && invById[x.invoiceId];

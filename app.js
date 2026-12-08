@@ -978,7 +978,12 @@ function bindColumnFilters() {
   });
   placeColumnMenu();
   const search = document.querySelector(".col-menu-search");
-  if (search) search.oninput = (e) => { colMenu.search = e.target.value; render(); refocus(".col-menu-search"); };
+  // 注音、倉頡等中文輸入法：選字還沒完成（isComposing）時不重畫，否則注音會被當成文字打進去；選完字（compositionend）才篩選
+  if (search) {
+    const apply = () => { colMenu.search = search.value; render(); refocus(".col-menu-search"); };
+    search.oninput = (e) => { if (!e.isComposing) apply(); };
+    search.addEventListener("compositionend", apply);
+  }
   document.querySelectorAll(".col-menu-check").forEach(cb => {
     cb.onchange = (e) => {
       const f = COLUMN_FILTERS[cb.dataset.scope]();
@@ -1001,11 +1006,13 @@ function bindColumnFilters() {
     };
   });
   document.querySelectorAll(".col-menu-text").forEach(inp => {
-    inp.oninput = (e) => {
-      COLUMN_FILTERS[inp.dataset.scope]()[inp.dataset.key] = e.target.value;
+    const apply = () => {
+      COLUMN_FILTERS[inp.dataset.scope]()[inp.dataset.key] = inp.value;
       render();
       refocus(".col-menu-text");
     };
+    inp.oninput = (e) => { if (!e.isComposing) apply(); };
+    inp.addEventListener("compositionend", apply);
   });
   document.querySelectorAll(".col-menu-text-clear").forEach(btn => {
     btn.onclick = () => { COLUMN_FILTERS[btn.dataset.scope]()[btn.dataset.key] = ""; render(); };

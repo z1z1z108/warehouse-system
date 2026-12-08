@@ -46,6 +46,9 @@
   .fixed-table .text-\[11px\], .fixed-table .text-\[10px\] { font-size: 13.5px !important; }
   .fixed-table select, .fixed-table input:not([type="checkbox"]) { font-size: 15px !important; max-width: 100%; }
   .fixed-table .led-cat-input { width: 100% !important; }
+  /* 表頭 ▼ 打開的篩選選單：內容一律靠左（表頭本身是置中的） */
+  .col-menu, .fixed-table > thead > tr > th .col-menu { text-align: left !important; }
+  .fixed-table th .col-menu .flex { justify-content: flex-start; }
   /* 視窗縮小時：主畫面內容保持最小寬度，不夠顯示就出現左右捲軸，不把文字擠成一個字一行 */
   main { min-width: 0; }
   main > * { min-width: 1100px; }
