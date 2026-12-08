@@ -379,21 +379,22 @@ function syncLinkedVendorsAndCategories(f) {
     if (!e.category && only("category")) e.category = only("category");
     if (e.category) invs.forEach(i => { if (!i.category) i.category = e.category; });
   });
-  // 應收帳款：收入流水核對上銷項發票時，流水的收款方（公司名稱，去掉統編）帶入發票的客戶。
-  // 記住是哪筆流水、哪個名稱帶入的；之後發票上手動改客戶就保留，直到流水的收款方改了或連到別筆流水才再帶入
+  // 應收帳款 ↔ 流水帳：收入流水核對上銷項發票時，一律以應收帳款的客戶名稱（去掉統編）為準，覆蓋流水的收款方。
+  // 只有發票還沒填客戶時，才反過來用流水的收款方帶入發票。一筆流水連到多個不同客戶時，流水本身的收款方不動（避免帶錯）
   const stripTaxId = name => String(name || "").replace(/[\s(（]*\d{8}[)）]?/g, " ").replace(/\s+/g, " ").trim();
+  const custOf = i => i && i.kind === "sales" ? stripTaxId(i.customer || (i.clientId && typeof clientName === "function" ? clientName(i.clientId) : "")) : "";
   f.ledger.forEach(e => {
     if (e.type !== "income") return;
-    const links = [...(e.allocations || []).map(a => ({ invoiceId: a.invoiceId, party: e.counterparty })),
-      ...(e.splits || []).filter(x => x.invoiceId).map(x => ({ invoiceId: x.invoiceId, party: x.payee || x.vendor || e.counterparty }))];
-    links.forEach(l => {
-      const inv = invById[l.invoiceId];
-      const name = stripTaxId(l.party);
-      if (!inv || inv.kind !== "sales" || !name) return;
-      const tag = e.id + "|" + name;
-      if (inv.customerFromLedger === tag) return;
-      inv.customer = name;
-      inv.customerFromLedger = tag;
+    const allocInvs = (e.allocations || []).map(a => invById[a.invoiceId]).filter(i => i && i.kind === "sales");
+    allocInvs.forEach(i => { if (!custOf(i) && stripTaxId(e.counterparty)) i.customer = stripTaxId(e.counterparty); });
+    const names = [...new Set(allocInvs.map(custOf).filter(Boolean))];
+    if (names.length === 1) e.counterparty = names[0];
+    (e.splits || []).forEach(x => {
+      const i = x.invoiceId && invById[x.invoiceId];
+      if (!i || i.kind !== "sales") return;
+      const own = stripTaxId(x.payee || x.vendor || e.counterparty);
+      if (!custOf(i) && own) i.customer = own;
+      if (custOf(i)) x.payee = custOf(i);
     });
   });
   // 拆分明細對應的發票：發票空白的廠商、類別、專案由明細帶入
