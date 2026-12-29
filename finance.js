@@ -781,7 +781,7 @@ function finRenderInvoices() {
           ${(isSales ? ["未收", "部分收款", "已收"] : [...new Set([...FIN_PAY_METHODS, ...db.finance.invoices.filter(i => i.kind === "purchase" && i.payMethod).map(i => i.payMethod)])]).map(s => `<option value="${s}" ${f.status === s ? "selected" : ""}>${s}</option>`).join("")}
         </select>
       </div>
-      <div>
+      <div class="ff ff-month ${f.month ? "ff-on" : ""}">
         <label class="text-xs text-slate-500">月份</label>
         <input id="inv-f-month" type="month" value="${f.month}" class="w-full border rounded-lg px-3 py-1.5 text-sm mt-1"/>
       </div>

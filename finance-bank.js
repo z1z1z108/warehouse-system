@@ -710,7 +710,7 @@ function finRenderLedger() {
         <label class="text-xs text-slate-500">核對狀態</label>
         <select id="led-f-recon" class="w-full border rounded-lg px-3 py-1.5 text-sm mt-1">${reconOptions.map(([v, t]) => `<option value="${v}" ${f.recon === v ? "selected" : ""}>${t}</option>`).join("")}</select>
       </div>
-      <div>
+      <div class="ff ff-month ${f.month ? "ff-on" : ""}">
         <label class="text-xs text-slate-500">月份</label>
         <input id="led-f-month" type="month" value="${f.month}" class="w-full border rounded-lg px-3 py-1.5 text-sm mt-1"/>
       </div>
