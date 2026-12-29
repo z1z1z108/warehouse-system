@@ -217,6 +217,29 @@ function finAccountBalance(acc) {
   db.finance.ledger.forEach(e => { if (e.accountId === acc.id) bal += (e.type === "income" ? e.amount : -e.amount) - (e.fee || 0); });
   return bal;
 }
+// 找出系統餘額從哪一筆開始和對帳單餘額對不起來：逐筆比對，差額有變動的地方就是漏記、多記或金額不對的位置
+function finBalanceBreaks(acc) {
+  const es = db.finance.ledger.filter(e => e.accountId === acc.id).sort((a, b) => a.date.localeCompare(b.date) || (a.seq || 0) - (b.seq || 0));
+  let bal = Number(acc.openingBalance) || 0, prev = 0, since = [], first = true;
+  const out = [];
+  es.forEach(e => {
+    bal += (e.type === "income" ? e.amount : -e.amount) - (e.fee || 0);
+    if (e.balance == null || e.balance === "") { since.push(e); return; }
+    const diff = Number(e.balance) - bal;
+    if (diff !== prev) out.push({ e, delta: diff - prev, extra: since, first });
+    prev = diff; since = []; first = false;
+  });
+  return out;
+}
+function finShowBalanceBreaks(acc) {
+  const list = finBalanceBreaks(acc);
+  if (!list.length) return alert(`${acc.name} 的流水和對帳單餘額每一筆都相符。`);
+  const name = e => `${e.no || (e.autoMirror ? "自動補記" : "無編號")}　${e.date}　${e.type === "income" ? "收入" : "支出"} ${finMoney(e.amount)}${e.fee ? `＋手續費 ${finMoney(e.fee)}` : ""}`;
+  alert(`${acc.name} 的餘額從這些地方開始和對帳單不同：\n\n` + list.slice(0, 8).map((b, i) =>
+    `${i + 1}. 到 ${name(b.e)} 這筆，對帳單比系統${b.delta > 0 ? "多" : "少"} ${finMoney(Math.abs(b.delta))}`
+    + (b.extra.length ? `\n　 這之前有 ${b.extra.length} 筆不在對帳單上，可能重複登錄：\n${b.extra.slice(0, 5).map(e => `　　・${name(e)}`).join("\n")}` : b.first ? "\n　 從第一筆就不同，請檢查期初餘額" : "\n　 這附近可能漏匯入，或這筆的金額被改過")).join("\n\n")
+    + (list.length > 8 ? `\n\n…另外還有 ${list.length - 8} 處` : ""));
+}
 // 自動補記的轉帳：對方帳戶那一筆的流水編號
 function finMirrorSourceNo(m) { return (db.finance.ledger.find(e => e.id === m.mirrorOf) || {}).no || ""; }
 // 最後一筆流水若帶有對帳單餘額，就拿來和系統算出的餘額比對，用來檢查匯入有沒有漏筆
@@ -394,7 +417,7 @@ function finRenderAccounts() {
             <td class="px-4 py-2 text-right">${finMoney(a.crossBankFee)}</td>
             <td class="px-4 py-2 text-right">${finMoney(a.openingBalance)}</td>
             <td class="px-4 py-2 text-right font-semibold ${bal < 0 ? "text-rose-600" : ""}">${finMoney(bal)}</td>
-            <td class="px-4 py-2 text-right">${chk ? (chk.diff === 0 ? `<span class="text-emerald-600" title="最後一筆對帳單餘額 ${finMoney(chk.stmt)}">相符</span>` : `<span class="text-rose-600 font-semibold" title="最後一筆對帳單餘額 ${finMoney(chk.stmt)}，和系統差 ${finMoney(chk.diff)}（可能漏匯入或期初餘額不對）">差 ${finMoney(chk.diff)}</span>`) : `<span class="text-slate-300">-</span>`}</td>
+            <td class="px-4 py-2 text-right">${chk ? (chk.diff === 0 ? `<span class="text-emerald-600" title="最後一筆對帳單餘額 ${finMoney(chk.stmt)}">相符</span>` : `<button type="button" data-id="${finEsc(a.id)}" class="acc-diff-btn text-rose-600 font-semibold underline" title="最後一筆對帳單餘額 ${finMoney(chk.stmt)}，和系統差 ${finMoney(chk.diff)}（可能漏匯入或期初餘額不對），點了看從哪一筆開始不同">差 ${finMoney(chk.diff)}</button>`) : `<span class="text-slate-300">-</span>`}</td>
             <td class="px-4 py-2 text-right">${s.n}</td>
             <td class="px-4 py-2 text-right ${s.open ? "text-amber-600 font-semibold" : "text-slate-400"}">${s.open || "-"}</td>
             <td class="px-4 py-2 text-right whitespace-nowrap">
@@ -443,6 +466,7 @@ function finBindAccounts() {
   };
   $("acc-cancel-btn")?.addEventListener("click", () => { finAccountEditId = ""; render(); });
   document.querySelectorAll(".acc-edit-btn").forEach(b => { b.onclick = () => { finAccountEditId = b.dataset.id; render(); }; });
+  document.querySelectorAll(".acc-diff-btn").forEach(b => { b.onclick = () => finShowBalanceBreaks(db.finance.accounts.find(a => a.id === b.dataset.id)); });
   document.querySelectorAll(".acc-ledger-btn").forEach(b => {
     b.onclick = () => { finLedgerFilter = { account: b.dataset.id, type: "", category: "", recon: "", month: "", q: "" }; finLedgerPage = 0; navigateTo({ page: "fin-ledger" }); };
   });
@@ -650,12 +674,13 @@ function finRenderLedger() {
     <p id="led-msg" class="text-xs hidden mt-2"></p>
 
     <details class="mt-4 border-t pt-3">
-      <summary class="fold-summary text-sm text-slate-600 cursor-pointer">帳戶間轉帳（自己的帳戶互轉，不算收入／支出；轉出帳戶餘額減少、轉入帳戶餘額增加）</summary>
-      <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mt-3 items-end">
+      <summary class="fold-summary text-sm text-slate-600 cursor-pointer">帳戶間轉帳（自己的帳戶互轉，不算收入／支出；轉出帳戶扣金額＋手續費、轉入帳戶增加金額）</summary>
+      <div class="grid grid-cols-2 md:grid-cols-6 gap-3 mt-3 items-end">
         <div><label class="text-xs text-slate-500">日期</label><input id="tr-date" type="date" value="${todayISO()}" class="w-full border rounded-lg px-3 py-2 text-sm mt-1"/></div>
         <div><label class="text-xs text-slate-500">轉出帳戶</label><select id="tr-from" class="w-full border rounded-lg px-3 py-2 text-sm mt-1">${accounts.map(a => `<option value="${finEsc(a.id)}">${finEsc(a.name)}</option>`).join("")}</select></div>
         <div><label class="text-xs text-slate-500">轉入帳戶</label><select id="tr-to" class="w-full border rounded-lg px-3 py-2 text-sm mt-1">${accounts.map((a, i) => `<option value="${finEsc(a.id)}" ${i === 1 ? "selected" : ""}>${finEsc(a.name)}</option>`).join("")}</select></div>
         <div><label class="text-xs text-slate-500">金額</label><input id="tr-amount" type="number" min="0" step="1" class="w-full border rounded-lg px-3 py-2 text-sm mt-1" placeholder="整數元"/></div>
+        <div><label class="text-xs text-slate-500">手續費（轉出帳戶付）</label><input id="tr-fee" type="number" min="0" step="1" class="w-full border rounded-lg px-3 py-2 text-sm mt-1" placeholder="0"/></div>
         <div><button id="tr-add-btn" class="border rounded-lg px-4 py-2 text-sm hover:bg-slate-100 w-full">建立轉帳</button></div>
       </div>
       <p id="tr-msg" class="text-xs hidden mt-2"></p>
@@ -800,6 +825,7 @@ function finRenderLedger() {
             <td class="px-3 py-2 text-right whitespace-nowrap sticky right-0 bg-white border-l">
               <div class="row-actions two">${e.autoTransfer ? `<button data-id="${finEsc(e.id)}" class="wide led-untransfer-btn text-blue-600 hover:underline text-xs mr-2" title="這筆不是內部轉帳時，改回一般流水">改為一般流水</button>` : ""}
               ${transfer ? "" : `<button data-id="${finEsc(e.id)}" class="led-recon-btn text-blue-600 hover:underline text-xs mr-2" title="連結發票或貸款">核對</button>${e.type === "expense" ? `<button data-id="${finEsc(e.id)}" class="led-split-btn text-blue-600 hover:underline text-xs mr-2">拆分</button>` : ""}<button data-id="${finEsc(e.id)}" class="led-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button>`}
+              ${transfer && e.type === "expense" ? `<button data-id="${finEsc(e.id)}" class="led-xfee-btn text-blue-600 hover:underline text-xs" title="設定這筆轉帳的手續費">手續費</button>` : ""}
               ${e.autoMirror ? `<span class="wide text-xs text-slate-500" title="要修改或刪除，請到對方帳戶的那一筆">跟著 ${finEsc(finMirrorSourceNo(e) || "對方帳戶")}</span>` : `<button data-id="${finEsc(e.id)}" class="led-del-btn text-rose-500 hover:underline text-xs">刪除</button>`}</div>
             </td>
           </tr>
@@ -899,10 +925,11 @@ function finBindLedger() {
     const j = formJudge();
     const hint = $("led-judge");
     const isTransfer = j.kind === "transfer";
-    $("led-fee").disabled = isTransfer;
-    if (isTransfer) $("led-fee").value = "";
+    const acc = db.finance.accounts.find(a => a.id === $("led-account").value);
+    const xferFee = isTransfer ? ($("led-type").value === "income" ? transferFee(j.target, acc) : transferFee(acc, j.target)) : 0;
+    if (isTransfer) { if (!feeTouched) $("led-fee").value = xferFee || ""; }
     else if (!feeTouched) $("led-fee").value = j.fee || "";
-    const text = isTransfer ? `判定為公司內部轉帳（${j.target.name}）：會記到「互匯未實際扣」，${$("led-type").value === "income" ? "這個帳戶餘額增加、對方帳戶減少" : "這個帳戶餘額減少、對方帳戶增加"}，不收手續費。如果其實是繳貸款，請選項目類別。`
+    const text = isTransfer ? `判定為公司內部轉帳（${j.target.name}）：會記到「互匯未實際扣」，${$("led-type").value === "income" ? "這個帳戶餘額增加、對方帳戶減少" : "這個帳戶餘額減少、對方帳戶增加"}。轉帳金額不算收入／支出，手續費由轉出帳戶付，可以修改。如果其實是繳貸款，請選項目類別。`
       : j.kind === "cross" ? `判定為跨行匯款：手續費 ${finMoney(j.fee)} 元，可以修改。`
       : j.kind === "same" ? "判定為同行匯款：沒有手續費。" : "";
     hint.textContent = text;
@@ -927,11 +954,13 @@ function finBindLedger() {
       // 內部轉帳：兩邊帳戶各記一筆，都放在「互匯未實際扣」
       if (invRows.length) return fail("判定為公司內部轉帳，不能連結發票。請移除發票，或選擇項目類別。");
       if (amount === null) return fail("金額請輸入大於 0 的整數");
+      const xfee = finParseFee($("led-fee").value);
+      if (xfee === null) return fail("手續費請輸入 0 或正整數");
       const out = type === "expense";
       const from = out ? accountId : judged.target.id, to = out ? judged.target.id : accountId;
       const base = { date, amount, category: FIN_TRANSFER_CATEGORY, content: $("led-content").value.trim(), note: $("led-note").value.trim(), allocations: [], source: "manual", transferGroup: finId("tg"), noMatch: true };
       const seq = finNextSeq();
-      db.finance.ledger.push({ ...base, id: finId("led"), seq, accountId: from, type: "expense", counterparty: `轉入 ${finAccountName(to)}` });
+      db.finance.ledger.push({ ...base, id: finId("led"), seq, accountId: from, type: "expense", fee: xfee, counterparty: `轉入 ${finAccountName(to)}` });
       db.finance.ledger.push({ ...base, id: finId("led"), seq: seq + 1, accountId: to, type: "income", counterparty: `轉自 ${finAccountName(from)}` });
       finLedgerDraft = { accountId, type, date };
       return finSave();
@@ -951,6 +980,12 @@ function finBindLedger() {
     finSave();
     if (allocations.length) finSyncCategories([entry], "link");
   };
+  // 轉帳手續費：依轉出、轉入帳戶自動帶入（同行 0），手動改過就不再覆蓋
+  let trFeeTouched = false;
+  const trFee = () => { const a = id => db.finance.accounts.find(x => x.id === $(id).value); if (!trFeeTouched) $("tr-fee").value = $("tr-from").value === $("tr-to").value ? "" : transferFee(a("tr-from"), a("tr-to")) || ""; };
+  $("tr-fee").oninput = () => { trFeeTouched = true; };
+  $("tr-from").onchange = $("tr-to").onchange = trFee;
+  trFee();
   $("tr-add-btn").onclick = () => {
     const date = $("tr-date").value, from = $("tr-from").value, to = $("tr-to").value;
     const amount = finParseAmount($("tr-amount").value, false);
@@ -958,10 +993,12 @@ function finBindLedger() {
     if (!date) return fail("請選擇日期");
     if (from === to) return fail("轉出和轉入不能是同一個帳戶");
     if (amount === null) return fail("金額請輸入大於 0 的整數");
+    const fee = finParseFee($("tr-fee").value);
+    if (fee === null) return fail("手續費請輸入 0 或正整數");
     const group = finId("tg");
     const base = { date, amount, category: FIN_TRANSFER_CATEGORY, note: "", allocations: [], source: "manual", transferGroup: group, noMatch: true };
     const seq = finNextSeq();
-    db.finance.ledger.push({ ...base, id: finId("led"), seq, accountId: from, type: "expense", counterparty: `轉入 ${finAccountName(to)}` });
+    db.finance.ledger.push({ ...base, id: finId("led"), seq, accountId: from, type: "expense", fee, counterparty: `轉入 ${finAccountName(to)}` });
     db.finance.ledger.push({ ...base, id: finId("led"), seq: seq + 1, accountId: to, type: "income", counterparty: `轉自 ${finAccountName(from)}` });
     finSave();
   };
@@ -1118,6 +1155,26 @@ function finBindLedger() {
         saveDB(db);
         finRenderKeepScroll();
       }, { okLabel: "取消連結" });
+    };
+  });
+  // 轉帳的手續費：對帳單匯入的，扣款總額固定，改成從總額裡拆出手續費；自己登錄的，手續費另外加上去
+  document.querySelectorAll(".led-xfee-btn").forEach(b => {
+    b.onclick = () => {
+      const e = db.finance.ledger.find(x => x.id === b.dataset.id);
+      if (!e) return;
+      const total = e.amount + (Number(e.fee) || 0), imported = e.source === "import";
+      appPrompt(`${e.no || "自動補記"}　${finAccountName(e.accountId)} ${e.counterparty || ""}\n\n${imported ? `對帳單扣款 ${finMoney(total)}（已含手續費）。填手續費後，轉帳金額會是扣款減掉手續費，這個帳戶的餘額不變。` : `轉帳金額 ${finMoney(e.amount)}。手續費會另外從 ${finAccountName(e.accountId)} 的餘額扣掉。`}\n\n手續費：`, String(e.fee || 0), raw => {
+        const fee = finParseFee(raw);
+        if (fee === null || (imported && fee >= total)) return alert("手續費請輸入 0 或正整數，而且要小於扣款金額");
+        if (e.autoMirror) { const src = db.finance.ledger.find(x => x.id === e.mirrorOf); if (src) src.mirrorFee = fee; }
+        else {
+          const amount = imported ? total - fee : e.amount;
+          // 對方帳戶是自己登錄的那一邊，收到的金額跟著改；對方也是對帳單就不動
+          db.finance.ledger.filter(x => x !== e && x.transferGroup && x.transferGroup === e.transferGroup && x.source === "manual").forEach(x => { x.amount = amount; });
+          e.amount = amount; e.fee = fee; e.feeSet = true;
+        }
+        saveDB(db); finRenderKeepScroll();
+      });
     };
   });
   document.querySelectorAll(".led-untransfer-btn").forEach(b => {

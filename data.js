@@ -135,6 +135,11 @@ function transferTarget(e, f) {
   const j = judgeBankTransfer(`${e.ref || ""} ${e.counterparty || ""}`, e.type, account, f.accounts);
   return j.kind === "transfer" ? j.target : accountByBankName(e.counterparty, f.accounts, e.accountId);
 }
+// 自己帳戶互轉的手續費：由轉出帳戶付；同一家銀行不收，跨行用轉出帳戶設定的跨行手續費
+function transferFee(from, to) {
+  if (!from || !to || (from.bankCode && from.bankCode === to.bankCode)) return 0;
+  return Number(from.crossBankFee) || 0;
+}
 // 只有一邊的轉帳（例如只匯入了轉出那家銀行的對帳單）：
 //   1. 對方帳戶已經有同金額、日期相差 3 天內的那一筆 → 配成一組
 //   2. 沒有 → 在對方帳戶自動補一筆（autoMirror），對方餘額才會跟著增減
@@ -146,11 +151,11 @@ function syncTransferPairs(f, freshIds) {
   const free = e => !(e.allocations || []).length && !(e.splits || []).length && !e.loanId;
   const blank = e => e.source === "import" && !e.category && !e.noMatch && !e.notTransfer && free(e);
   const nearest = (e, list) => list.sort((a, b) => (a.amount !== e.amount) - (b.amount !== e.amount) || days(a.date, e.date) - days(b.date, e.date))[0];
-  // 轉出那邊對帳單的扣款可能已含跨行手續費（例如扣 10,010、對方收到 10,000），差額剛好是手續費也算同一筆
+  // 轉出那邊對帳單的扣款可能已含跨行手續費（例如扣 10,010、對方收到 10,000），差額是 30 元以內的手續費也算同一筆（富邦 15 元、第一 10 元，各銀行不同）
   const feeGap = (a, b) => {
     const [out, inn] = a.type === "expense" ? [a, b] : [b, a];
-    const fee = Number(f.accounts.find(x => x.id === out.accountId)?.crossBankFee) || 0;
-    return fee > 0 && out.source === "import" && !out.fee && out.amount - inn.amount === fee ? { out, fee } : null;
+    const fee = out.amount + (Number(out.fee) || 0) - inn.amount;
+    return fee > 0 && fee <= 30 && out.source === "import" && out.amount !== inn.amount ? { out, fee } : null;
   };
   const join = (x, group) => {
     if (!isTransfer(x)) x.autoTransfer = true;
@@ -166,14 +171,17 @@ function syncTransferPairs(f, freshIds) {
   const single = e => isTransfer(e) && groups[e.transferGroup].length === 1;
   const removed = new Set();
 
+  // 對帳單的扣款含手續費（10,015），手動登錄的是金額 10,000（手續費另外記或漏記）：也是同一筆
+  const sameBankLine = (m, x) => m.amount === x.amount || (x.type === "expense" && !!feeGap(x, { type: "income", amount: m.amount }));
   // 剛匯入的那筆，之前已經手動登錄過同一筆轉帳：用對帳單的取代手動的，避免扣（加）兩次
   real.filter(x => freshIds.has(x.id) && (single(x) || blank(x))).forEach(x => {
     const target = transferTarget(x, f);
     const m = nearest(x, real.filter(m => m.source === "manual" && !m.importBatch && !removed.has(m.id) && isTransfer(m) && groups[m.transferGroup].length === 2
-      && m.accountId === x.accountId && m.type === x.type && m.amount === x.amount && near(m, x)
+      && m.accountId === x.accountId && m.type === x.type && sameBankLine(m, x) && near(m, x)
       && (!target || groups[m.transferGroup].some(o => o.accountId === target.id))));
     if (!m) return;
     const group = groups[m.transferGroup];
+    if (x.amount !== m.amount) { x.fee = x.amount + (Number(x.fee) || 0) - m.amount; x.amount = m.amount; }
     if (x.transferGroup) delete groups[x.transferGroup];
     join(x, m.transferGroup);
     group[group.indexOf(m)] = x;
@@ -202,6 +210,26 @@ function syncTransferPairs(f, freshIds) {
     groups[e.transferGroup].push(c);
   });
 
+  // 對帳單的轉出金額含手續費、對方還沒配到：扣掉手續費剛好是整百的（10,015 → 10,000＋15）就先拆開，總扣款不變。
+  // 看不出來的不拆，可以在流水帳那一列按「手續費」自己填（feeSet：填過就不再自動改）
+  real.forEach(e => {
+    if (removed.has(e.id) || !single(e) || e.type !== "expense" || e.source !== "import" || e.fee || e.feeSet || e.amount % 100 === 0) return;
+    const own = Number(f.accounts.find(a => a.id === e.accountId)?.crossBankFee) || 0;
+    const fee = [own, 15, 10].find(x => x > 0 && e.amount > x && (e.amount - x) % 100 === 0);
+    if (fee) { e.amount -= fee; e.fee = fee; }
+  });
+  // 以下兩種情況對方的餘額已經包含這筆，再補就會重複計算：
+  //   1. 對方帳戶已匯入的對帳單涵蓋到那一天（對帳單上有的都已經在流水裡，更早的已算在期初餘額）
+  const covered = {};
+  real.forEach(e => { if (!removed.has(e.id) && e.balance != null && e.balance !== "" && e.date > (covered[e.accountId] || "")) covered[e.accountId] = e.date; });
+  //   2. 對方帳戶已經有同一筆，只是被歸到別的類別（例如「業外收入」），所以沒有配成一組。一筆只抵一次
+  const usedTwin = new Set();
+  const hasTwin = (e, accountId) => {
+    const t = nearest(e, real.filter(c => c !== e && !removed.has(c.id) && !usedTwin.has(c.id) && c.accountId === accountId && c.type !== e.type && near(c, e)
+      && !(isTransfer(c) && groups[c.transferGroup]?.length === 2) && (c.amount === e.amount || !!feeGap(c, e))));
+    if (t) usedTwin.add(t.id);
+    return !!t;
+  };
   // 補上、更新或移除對方帳戶的那一筆
   const mirrors = {};
   f.ledger.forEach(e => { if (e.autoMirror) mirrors[e.transferGroup] = e; });
@@ -212,10 +240,13 @@ function syncTransferPairs(f, freshIds) {
     const old = mirrors[e.transferGroup];
     const target = transferTarget(e, f) || (old && f.accounts.find(a => a.id === old.accountId && a.id !== e.accountId));
     if (!target) return;   // 看不出是轉到哪個帳戶，不亂補
+    if (e.date <= (covered[target.id] || "") || hasTwin(e, target.id)) return;
     const from = f.accounts.find(a => a.id === e.accountId);
     const m = old || { id: "mir-" + e.id, seq: ++seq, content: "", note: "", source: "auto", autoMirror: true, transferGroup: e.transferGroup, category: FIN_TRANSFER_LABEL, noMatch: true, allocations: [], fee: 0 };
     Object.assign(m, { accountId: target.id, date: e.date, type: e.type === "income" ? "expense" : "income", amount: e.amount, mirrorOf: e.id,
       counterparty: `${e.type === "income" ? "轉入" : "轉自"} ${from ? from.name : ""}`.trim() });
+    // 補的是轉出那一邊：手續費用轉出帳戶的設定，或在那一列按「手續費」填的
+    m.fee = m.type === "expense" ? Number(e.mirrorFee ?? transferFee(target, from)) || 0 : 0;
     keep.add(m.id);
     if (!old) added.push(m);
   });

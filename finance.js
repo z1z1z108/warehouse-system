@@ -416,7 +416,7 @@ function finMonthBar(scope, items, cf, unit) {
         return btn(`${year}-${m}-01`, lastDay(m), on, `${Number(m)}月<span class="ml-0.5 ${on ? "text-slate-300" : "text-slate-400"}">${s.n || ""}</span>`, `${year} 年 ${Number(m)} 月：${s.n} ${u}${money(s) ? `，${money(s)}` : ""}`, !s.n, "text-center");
       }).join("")}
     </div>
-    <span class="text-xs text-slate-500 whitespace-nowrap">${year} 年 ${yearStat.n} ${u}${money(yearStat) ? `，${money(yearStat)}` : ""}</span>
+    ${unit === "invoice" ? "" : `<span class="text-xs text-slate-500 whitespace-nowrap">${year} 年 ${yearStat.n} ${u}${money(yearStat) ? `，${money(yearStat)}` : ""}</span>`}
   </div>`;
 }
 // 清單裡每個月開頭的一列小標題（只在依日期排序時加）
@@ -1368,9 +1368,11 @@ function finReportData(year, accountId) {
   const y = String(year);
   const months = Array.from({ length: 12 }, (_, i) => ({ month: i + 1, income: 0, expense: 0 }));
   const incomeCat = {}, expenseCat = {};
-  db.finance.ledger.filter(e => (e.date || "").startsWith(y) && !finIsTransfer(e) && (!accountId || e.accountId === accountId)).forEach(e => {
+  db.finance.ledger.filter(e => (e.date || "").startsWith(y) && (!accountId || e.accountId === accountId)).forEach(e => {
     const m = months[Number(e.date.slice(5, 7)) - 1];
     if (!m) return;
+    // 帳戶間轉帳：轉帳金額不算收入／支出，只有銀行收的手續費是真的支出
+    if (finIsTransfer(e)) { if (e.fee) { m.expense += e.fee; expenseCat["手續費"] = (expenseCat["手續費"] || 0) + e.fee; } return; }
     const cat = e.category || "未分類";
     // 收入：客戶匯款被扣的手續費也算收入（客戶付的是整張發票），手續費另外算支出，兩者相抵後就是實際入帳
     if (e.type === "income") { const gross = e.amount + (Number(e.fee) || 0); m.income += gross; incomeCat[cat] = (incomeCat[cat] || 0) + gross; }
@@ -1432,7 +1434,7 @@ function finRenderReports() {
       <option value="">全部帳戶</option>
       ${db.finance.accounts.map(a => `<option value="${finEsc(a.id)}" ${a.id === finReportAccount ? "selected" : ""}>${finEsc(a.name)}</option>`).join("")}
     </select>
-    <span class="text-xs text-slate-400">收支報表以銀行「流水帳」為準（不含帳戶間轉帳，也不含現金付款的發票）；營業稅試算以「發票」為準。</span>
+    <span class="text-xs text-slate-400">收支報表以銀行「流水帳」為準（帳戶間轉帳的金額不計入，只計手續費；也不含現金付款的發票）；營業稅試算以「發票」為準。</span>
   </div>
 
   <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
