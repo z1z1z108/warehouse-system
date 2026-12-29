@@ -12,7 +12,7 @@
   /* 存檔後回到的那一筆：短暫標示 */
   .row-flash, .row-flash > td { background-color: #fef9c3 !important; transition: background-color .3s; }
 
-  /* 發票登錄、流水帳清單：淡色格線分欄、隔列淡底，顏色都用低飽和的灰藍 */
+  /* 發票明細、流水帳清單：淡色格線分欄、隔列淡底，顏色都用低飽和的灰藍 */
   .grid-table { border-collapse: separate; border-spacing: 0; }
   .grid-table > thead > tr > th { border-bottom: 1px solid #cbd5e1; border-right: 1px solid #dfe5ec; }
   .grid-table > thead > tr > th:last-child { border-right: 0; }
@@ -34,7 +34,7 @@
   #inv-form-toggle, #ii-toggle, #ap-toggle, #li-toggle, .fold-summary { font-size: 1rem !important; color: #2c4a6e !important; }
   #inv-form-toggle > span:first-child, #ii-toggle > span:first-child, #ap-toggle > span:first-child, #li-toggle > span:first-child, .fold-summary { border-left: 3px solid #9db2c9; padding-left: 0.5rem; }
   #inv-form-toggle > span:last-child, #ii-toggle > span:last-child, #ap-toggle > span:last-child, #li-toggle > span:last-child { color: #5b7593; font-size: 0.8125rem; }
-  /* 發票登錄、流水帳清單：欄寬固定、每列至少一樣高；字再大一點（主要文字 16px、小字 14px），全部置中 */
+  /* 發票明細、流水帳清單：欄寬固定、每列至少一樣高；字再大一點（主要文字 16px、小字 14px），全部置中 */
   .fixed-table { table-layout: fixed; font-size: 16px; }
   .fixed-table > thead > tr > th { font-size: 15px; height: 46px; vertical-align: middle; text-align: center !important; }
   .fixed-table > tbody > tr > td { height: 52px; vertical-align: middle; overflow: hidden; overflow-wrap: anywhere; text-align: center !important; }
@@ -51,7 +51,7 @@
   .fixed-table th .col-menu .flex { justify-content: flex-start; }
   /* 視窗縮小時：主畫面內容保持最小寬度，不夠顯示就出現左右捲軸，不把文字擠成一個字一行 */
   main { min-width: 0; }
-  main > * { min-width: 1100px; }
+  main > * { min-width: 1040px; }
   /* 表單欄位名稱（發票日期、憑證類別…）：字大一點、接近黑色，和輸入框分得清楚 */
   main label.text-xs, main label > span.text-xs { font-size: 14px !important; color: #1e293b !important; font-weight: 500; }
   main form thead, #inv-form-body thead, .inline-edit-box thead { color: #334155; }
@@ -70,6 +70,35 @@
   /* 正在編輯的那一列和下方展開的編輯區：淡米色，上下框線 */
   .grid-table > tbody > tr.data-row.row-editing > td { background-color: #f3efe4; border-top: 2px solid #d9cfb6; }
   .grid-table > tbody > tr.edit-row > td { background-color: #faf8f2; border-bottom: 2px solid #d9cfb6; border-right: 0; }
+  /* 發票明細、流水帳、應收帳款清單：所有欄位放進視窗（欄寬用比例），格子貼齊文字；字的大小跟著視窗寬度調整 */
+  .fixed-table { --ft: 12.5px; font-size: var(--ft); }
+  @media (max-width: 1439px) { .fixed-table > tbody > tr:not(.month-head):not(.edit-row):not(.detail-row) > td, .fixed-table > thead > tr > th { padding-left: 2px !important; padding-right: 2px !important; } }
+  @media (min-width: 1440px) { .fixed-table { --ft: 13.5px; } }
+  @media (min-width: 1600px) { .fixed-table { --ft: 14.5px; } }
+  @media (min-width: 1800px) { .fixed-table { --ft: 15.5px; } }
+  .fixed-table > thead > tr > th { font-size: var(--ft); padding: 6px 3px; white-space: normal; line-height: 1.3; }
+  .fixed-table > tbody > tr:not(.month-head):not(.edit-row):not(.detail-row) > td { padding: 5px 4px; height: 46px; line-height: 1.35; }
+  .fixed-table > thead > tr > th .col-filter-btn { margin-left: 1px; }
+  .fixed-table > tbody > tr > td .text-xs, .fixed-table > tbody > tr > td .text-\[11px\], .fixed-table > tbody > tr > td .text-\[10px\] { font-size: calc(var(--ft) - 1px) !important; }
+  .fixed-table > tbody > tr:not(.edit-row) > td select, .fixed-table > tbody > tr:not(.edit-row) > td input:not([type="checkbox"]) { font-size: var(--ft) !important; padding: 3px 2px; }
+  .fixed-table td span.rounded-full { font-size: calc(var(--ft) - 1px) !important; min-width: 0; padding: 4px 7px; white-space: normal; line-height: 1.2; }
+  /* 靠右的欄位，篩選選單往左展開，才不會超出表格 */
+  .fixed-table > thead > tr > th:nth-last-child(-n+4) .col-menu { left: auto; right: 0; }
+  /* 編輯、刪除那一欄：按鈕上下排，欄寬只留文字的寬度 */
+  .row-actions { display: grid; grid-template-columns: max-content; justify-content: center; gap: 3px 8px; }
+  .row-actions.two { grid-template-columns: max-content max-content; }
+  .row-actions button { margin: 0 !important; }
+  .row-actions .wide { grid-column: 1 / -1; white-space: normal; }
+  /* 流水帳的篩選欄位：每一欄一個顏色（帳戶藍、銷項／進項紫、類別青綠、核對狀態橘）；選了條件時底色加深、框線加粗 */
+  .ff-account { --ff-bg: #eff6ff; --ff-on: #bfdbfe; --ff-line: #3b82f6; --ff-text: #1e40af; }
+  .ff-type { --ff-bg: #f5f3ff; --ff-on: #ddd6fe; --ff-line: #8b5cf6; --ff-text: #5b21b6; }
+  .ff-category { --ff-bg: #f0fdfa; --ff-on: #99f6e4; --ff-line: #14b8a6; --ff-text: #115e59; }
+  .ff-recon { --ff-bg: #fff7ed; --ff-on: #fed7aa; --ff-line: #f97316; --ff-text: #9a3412; }
+  main .ff label.text-xs { color: var(--ff-text) !important; font-weight: 700; }
+  .ff select { background-color: var(--ff-bg); border-color: var(--ff-line); border-left-width: 5px; color: var(--ff-text); }
+  .ff.ff-on select { background-color: var(--ff-on); font-weight: 700; box-shadow: 0 0 0 1px var(--ff-line); }
+  .ff select option, .ff select optgroup { background-color: #ffffff; color: #1e293b; font-weight: 400; }
+  .ff select optgroup { color: var(--ff-text); font-weight: 700; }
 </style>
 </head>
 <body class="bg-slate-50 min-h-screen">

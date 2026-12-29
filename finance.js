@@ -1,5 +1,5 @@
 // ============================================================
-// 財務會計（僅震浤管理員）— 核心、發票登錄、應收帳款與請款、財務報表
+// 財務會計（僅震浤管理員）— 核心、發票明細、應收帳款與請款、財務報表
 // 銀行帳戶、多帳戶流水帳、核對、匯入、貸款在 finance-bank.js。
 //
 // 資料放在 db.finance：
@@ -17,7 +17,7 @@
 let financeMenuOpen = false;
 
 const FIN_PAGES = [
-  { page: "fin-invoices", icon: "📄", label: "發票登錄" },
+  { page: "fin-invoices", icon: "📄", label: "發票明細" },
   { page: "fin-ledger", icon: "📒", label: "流水帳" },
   { page: "fin-ar", icon: "💳", label: "應收帳款" },
   { page: "fin-imports", icon: "📥", label: "匯入資料" },
@@ -44,7 +44,7 @@ const FIN_RECEIPT_CATEGORY = "營業收入";     // 登錄客戶收款時，自�
 const FIN_TRANSFER_CATEGORY = "帳戶間轉帳";  // 自己帳戶之間轉帳：不算收入／支出，也不需要核對
 const FIN_TAX_RATE = 0.05;
 
-// 進項發票在「發票登錄」、銷項發票（開給客戶）在「應收帳款」；兩頁共用同一套表單和清單，篩選條件各自分開
+// 進項發票在「發票明細」、銷項發票（開給客戶）在「應收帳款」；兩頁共用同一套表單和清單，篩選條件各自分開
 const finInvFilters = {
   purchase: { kind: "purchase", status: "", month: "", q: "" },
   sales: { kind: "sales", status: "", month: "", q: "" },
@@ -62,7 +62,7 @@ const FIN_PAY_METHODS = [FIN_PAY_UNPAID, "轉帳", FIN_PAY_CASH, "自動扣款",
 function finInvNewDraft(kind) {
   return { kind, date: "", clientId: "", customer: "", expectedDate: "", receivedDate: "", receivedAmount: "", taxType: "taxable", voucherType: FIN_VOUCHER_TYPES[0], number: "", vendor: "", category: "", project: "", payee: "", payMethod: kind === "purchase" ? FIN_PAY_UNPAID : "", payDate: "", expenseNo: "", note: "", tax: 0, taxTouched: false, items: [finInvBlankItem()] };
 }
-// 兩頁各自的草稿：在發票登錄填到一半，切到應收帳款不會被帶過去
+// 兩頁各自的草稿：在發票明細填到一半，切到應收帳款不會被帶過去
 const finInvDrafts = { purchase: finInvNewDraft("purchase"), sales: finInvNewDraft("sales") };
 let finInvDraft = finInvDrafts.purchase;
 function finInvMode() { return view.page === "fin-ar" ? "sales" : "purchase"; }
@@ -296,7 +296,7 @@ function bindFinanceNav() {
 function financeTitle() {
   if (!canUseFinance()) return "財務會計";   // 沒權限時標題也不可洩漏貸款、客戶名稱
   switch (view.page) {
-    case "fin-invoices": return "發票登錄";
+    case "fin-invoices": return "發票明細";
     case "fin-ledger": return "流水帳（多帳戶收支）";
     case "fin-entry-edit": return "編輯流水帳";
     case "fin-entry-split": return "拆分流水明細";
@@ -352,7 +352,7 @@ function bindFinancePage() {
 }
 
 // ============================================================
-// 發票登錄
+// 發票明細
 // ============================================================
 function finInvoiceSearchText(i) {
   return `${i.number} ${finPartyName(i)} ${i.note || ""} ${i.category || ""} ${i.project || ""} ${i.payee || ""} ${i.expenseNo || ""} ${(i.items || []).map(it => it.name).join(" ")}`;
@@ -499,7 +499,7 @@ function finInvNoCell(list, inv) {
   if ((list || []).length) {
     return list.map(p => `<button type="button" data-entry="${finEsc(p.entryId)}" data-split="${p.splitId !== undefined ? 1 : ""}" class="inv-pay-link block text-left font-mono ${p.auto ? "text-blue-600" : "text-slate-500"} hover:underline whitespace-nowrap" title="${p.splitId !== undefined ? "流水拆分明細的發票號碼自動對應，點了開啟拆分明細" : p.auto ? "系統自動核對，點了開啟這筆流水的核對" : "手動連結，點了開啟這筆流水的核對"}">${finEsc(p.no) || "無編號"}</button>`).join("");
   }
-  return inv.expenseNo ? `<span class="font-mono text-slate-500 whitespace-nowrap" title="手動填的支出單號，還沒連結流水">${finEsc(inv.expenseNo)}</span>` : FIN_NONE_CELL;
+  return inv.expenseNo ? `<span class="font-mono text-slate-500" title="手動填的支出單號，還沒連結流水">${finEsc(inv.expenseNo)}</span>` : FIN_NONE_CELL;
 }
 function finInvDetailHtml(inv, pays) {
   const items = inv.items || [];
@@ -696,7 +696,7 @@ function finRenderInvoices() {
       </div>
     </div>
     <div class="mb-3 md:w-1/2 md:pr-1.5">
-      <label class="text-xs text-slate-500">發票明細</label>
+      <label class="text-xs text-slate-500">品項明細</label>
       <div class="border rounded-lg mt-1 overflow-x-auto">
         <table class="w-full text-sm" style="min-width: 420px">
           <thead class="bg-slate-50 text-xs text-slate-500 text-left">
@@ -807,13 +807,13 @@ function finRenderInvoices() {
   </div>
   <div class="bg-white rounded-xl shadow-sm overflow-auto" style="${inlineEdit ? "" : "max-height: 75vh;"} ${String(colMenu.id || "").startsWith("finv:") ? "min-height: 340px;" : ""}">
     ${(() => {
-      // 欄寬固定（px）：表格寬度不夠時整張可以左右捲，格子大小不會因內容忽大忽小
+      // 欄寬依比例分配（14px 字時剛好貼齊文字的寬度），整張表放進視窗；視窗太窄（低於 1040px）才左右捲
       // 應收帳款：客戶放在前面（取代類別那一欄），後面就不再有客戶欄
-      // 發票登錄（進項）欄位順序：序、支出單號、發票日期、類別、品項、未稅額、稅額、含稅額、憑證類別、發票號碼、付款方式、付款日期、收款方、開立公司
+      // 發票明細（進項）欄位順序：序、支出單號、發票日期、類別、品項、未稅額、稅額、含稅額、憑證類別、發票號碼、付款方式、付款日期、收款方、開立公司
       const w = isSales
-        ? [56, 120, 112, 150, 200, 230, 104, 90, 116, 116, 116, 104, 120, 170, 210]
-        : [56, 120, 112, 150, 230, 104, 90, 116, 104, 150, 120, 112, 130, 190, 210];
-      return `<table class="grid-table fixed-table w-full" style="min-width: ${w.reduce((s, x) => s + x, 0)}px"><colgroup>${w.map(x => `<col style="width:${x}px">`).join("")}</colgroup>`;
+        ? [32, 68, 86, 98, 132, 130, 76, 58, 78, 88, 86, 78, 82, 84, 44]
+        : [32, 72, 86, 114, 130, 72, 56, 76, 80, 98, 80, 86, 74, 118, 44];
+      return `<table class="grid-table fixed-table w-full" style="min-width: 1040px"><colgroup>${w.map(x => `<col style="width:${(x / w.reduce((s, y) => s + y, 0) * 100).toFixed(3)}%">`).join("")}</colgroup>`;
     })()}
       <thead class="text-slate-600 text-left">
         <tr class="whitespace-nowrap">
@@ -853,7 +853,7 @@ function finRenderInvoices() {
             <td class="px-3 py-2 text-slate-500 whitespace-nowrap">${finEsc(i.date)}</td>
             <td class="px-3 py-2 font-mono whitespace-nowrap">${finEsc(i.number) || "-"}</td>
             <td class="px-3 py-2 font-medium">${finEsc(finPartyName(i))}</td>
-            <td class="px-3 py-2">${(i.items || []).length ? `${finEsc(i.items[0].name)}${i.items.length > 1 ? ` 等 ${i.items.length} 項` : ""}` : "-"}</td>
+            <td class="px-3 py-2">${(i.items || []).length ? `${finEsc(i.items[0].name)}${i.items.length > 1 ? ` 等 ${i.items.length} 項` : ""}` : "-"}${(i.items || []).length <= 1 ? "" : `<button type="button" class="inv-toggle text-xs text-blue-600 hover:underline block mx-auto" aria-expanded="${open}"><span class="inv-chevron">${open ? "▾" : "▸"}</span> 明細${(i.items || []).length ? `（${i.items.length}）` : ""}</button>`}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.amount)}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.tax)}</td>
             <td class="px-3 py-2 text-right font-semibold whitespace-nowrap">${finMoney(i.total)}</td>
@@ -863,8 +863,8 @@ function finRenderInvoices() {
             <td class="px-3 py-2 text-slate-500">${finEsc(i.note) || "-"}</td>` : `
             <td class="px-3 py-2">${finInvNoCell(pays[i.id], i)}</td>
             <td class="px-3 py-2 text-slate-500 whitespace-nowrap">${finEsc(i.date)}</td>
-            <td class="px-3 py-2 whitespace-nowrap">${finEsc(i.category) || "-"}</td>
-            <td class="px-3 py-2">${(i.items || []).length ? `${finEsc(i.items[0].name)}${i.items.length > 1 ? ` 等 ${i.items.length} 項` : ""}` : "-"}</td>
+            <td class="px-3 py-2">${finEsc(i.category) || "-"}</td>
+            <td class="px-3 py-2">${(i.items || []).length ? `${finEsc(i.items[0].name)}${i.items.length > 1 ? ` 等 ${i.items.length} 項` : ""}` : "-"}${(i.items || []).length <= 1 ? "" : `<button type="button" class="inv-toggle text-xs text-blue-600 hover:underline block mx-auto" aria-expanded="${open}"><span class="inv-chevron">${open ? "▾" : "▸"}</span> 明細${(i.items || []).length ? `（${i.items.length}）` : ""}</button>`}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.amount)}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${finMoney(i.tax)}</td>
             <td class="px-3 py-2 text-right font-semibold whitespace-nowrap">${finMoney(i.total)}</td>
@@ -874,7 +874,7 @@ function finRenderInvoices() {
             <td class="px-3 py-2 whitespace-nowrap">${finEsc(i.payDate) || "-"}</td>
             <td class="px-3 py-2">${finEsc(i.payee) || `<span class="text-slate-300">-</span>`}</td>
             <td class="px-3 py-2">${finEsc(finPartyName(i))}</td>`}
-            <td class="px-3 py-2 text-right whitespace-nowrap sticky right-0 bg-white border-l">${(i.items || []).length <= 1 ? "" : `<button type="button" class="inv-toggle text-xs text-blue-600 hover:underline mr-2" aria-expanded="${open}"><span class="inv-chevron">${open ? "▾" : "▸"}</span> 明細${(i.items || []).length ? `（${i.items.length}）` : ""}</button>`}<button data-id="${finEsc(i.id)}" class="inv-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button><button data-id="${finEsc(i.id)}" class="inv-del-btn text-rose-500 hover:underline text-xs">刪除</button></td>
+            <td class="px-3 py-2 text-right whitespace-nowrap sticky right-0 bg-white border-l"><div class="row-actions"><button data-id="${finEsc(i.id)}" class="inv-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button><button data-id="${finEsc(i.id)}" class="inv-del-btn text-rose-500 hover:underline text-xs">刪除</button></div></td>
           </tr>
           <tr class="${open ? "" : "hidden"} detail-row">
             <td colspan="${15}" class="px-4 py-3">${finInvDetailHtml(i, pays[i.id])}</td>
@@ -1247,7 +1247,7 @@ function finRenderARDetail() {
             <td class="px-4 py-2 text-right text-emerald-600">${finMoney(x.paid)}</td>
             <td class="px-4 py-2 text-right font-semibold ${x.outstanding > 0 ? "text-rose-600" : ""}">${finMoney(x.outstanding)}</td>
             <td class="px-4 py-2">${finStatusBadge(x.status)}</td>
-          </tr>`; }).join("") || `<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400">尚無銷項發票（請先到「發票登錄」登錄）</td></tr>`}
+          </tr>`; }).join("") || `<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400">尚無銷項發票（請先到「發票明細」登錄）</td></tr>`}
       </tbody>
     </table>
   </div>
@@ -1530,7 +1530,7 @@ function finBindReports() {
   };
 }
 
-// 發票登錄改了發票，對應到這張發票的流水拆分明細跟著改：類別、開立廠商、發票日期、號碼、憑證類別；
+// 發票明細改了發票，對應到這張發票的流水拆分明細跟著改：類別、開立廠商、發票日期、號碼、憑證類別；
 // 金額也跟著改，但改了會讓拆分合計超過流水金額時就不改金額，回傳提醒文字
 function finSyncSplitsFromInvoice(inv) {
   const notes = [];
@@ -1546,7 +1546,7 @@ function finSyncSplitsFromInvoice(inv) {
   }));
   return notes.length ? `已同步更新拆分明細的類別等資料；但 ${notes.join("、")} 的金額如果改成發票的 ${finMoney(inv.total)}，拆分合計會超過流水金額，所以金額沒有改，請到流水帳的拆分明細確認。` : "";
 }
-// 從別頁跳到某張發票：發票登錄（或應收帳款）用號碼搜尋、清掉欄位篩選，展開那張並捲過去
+// 從別頁跳到某張發票：發票明細（或應收帳款）用號碼搜尋、清掉欄位篩選，展開那張並捲過去
 function finShowInvoice(id) {
   const inv = db.finance.invoices.find(i => i.id === id);
   if (!inv) return;

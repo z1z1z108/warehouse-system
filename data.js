@@ -92,12 +92,18 @@ function judgeBankTransfer(text, type, account, accounts) {
 // 匯入的對帳單流水只判定一次（autoJudged），之後使用者手動改的內容不會被蓋掉。
 // 對帳單的扣款金額已含手續費，所以拆成「金額＋手續費」，兩者相加不變，帳戶餘額也不變。
 function autoJudgeImported(f) {
+  const fresh = new Set();
   f.ledger.forEach(e => {
-    if (e.source !== "import" || e.autoJudged) return;
+    if (e.source !== "import") return;
     const account = f.accounts.find(a => a.id === e.accountId);
     if (!account) return;
-    e.autoJudged = true;
     const linked = (e.allocations || []).reduce((s, a) => s + a.amount, 0) + (e.splits || []).reduce((s, x) => s + x.amount, 0);
+    if (e.autoJudged) {
+      // 匯入之後才建立對方的銀行帳戶：還沒整理過（沒類別、沒核對）的流水再判定一次是不是轉帳
+      if (e.category || e.transferGroup || e.noMatch || e.notTransfer || linked || e.loanId) return;
+    } else fresh.add(e.id);
+    const first = !e.autoJudged;
+    e.autoJudged = true;
     const j = judgeBankTransfer(`${e.ref || ""} ${e.counterparty || ""}`, e.type, account, f.accounts);
     if (j.kind === "transfer" && !linked && !e.loanId) {
       e.category = FIN_TRANSFER_LABEL;
@@ -105,11 +111,115 @@ function autoJudgeImported(f) {
       e.transferGroup = "tg-" + e.id;
       e.autoTransfer = true;
       if (!e.counterparty) e.counterparty = `${e.type === "income" ? "轉自" : "轉入"} ${j.target.name}`;
-    } else if (j.kind === "cross" && j.fee > 0 && !e.fee && e.amount - j.fee >= Math.max(linked, 1)) {
+    } else if (first && j.kind === "cross" && j.fee > 0 && !e.fee && e.amount - j.fee >= Math.max(linked, 1)) {
       e.amount -= j.fee;
       e.fee = j.fee;
     }
   });
+  return fresh;
+}
+
+// ---- 帳戶間轉帳：兩邊帳戶的餘額都要動 ----
+// 帳戶的簡稱：「台北富邦」「富邦銀行」都是「富邦」，「合庫」就是「合作金庫」
+function bankAlias(name) {
+  return String(name || "").replace(/[\s　]|[(（].*$/g, "").replace(/合庫/g, "合作金庫").replace(/^[台臺]北(?=富邦)/, "").replace(/(商業)?銀行$|商銀$/, "");
+}
+// 收款方寫的剛好是自己的帳戶（可省略「台北」「銀行」）。整個名稱要相同，所以「富邦產物」不會被當成富邦銀行
+function accountByBankName(text, accounts, excludeId) {
+  const key = bankAlias(String(text || "").trim().replace(/^(轉入|轉自|轉出至|轉至|匯入|匯至|轉到)\s*/, ""));
+  const hits = key ? accounts.filter(a => a.id !== excludeId && bankAlias(a.name) === key) : [];
+  return hits.length === 1 ? hits[0] : null;
+}
+function transferTarget(e, f) {
+  const account = f.accounts.find(a => a.id === e.accountId);
+  const j = judgeBankTransfer(`${e.ref || ""} ${e.counterparty || ""}`, e.type, account, f.accounts);
+  return j.kind === "transfer" ? j.target : accountByBankName(e.counterparty, f.accounts, e.accountId);
+}
+// 只有一邊的轉帳（例如只匯入了轉出那家銀行的對帳單）：
+//   1. 對方帳戶已經有同金額、日期相差 3 天內的那一筆 → 配成一組
+//   2. 沒有 → 在對方帳戶自動補一筆（autoMirror），對方餘額才會跟著增減
+// 補的那筆跟著原本那筆走（改金額、刪除都會同步），不編流水編號；之後匯入對方的對帳單時由真正的那筆取代，不會重複計算
+function syncTransferPairs(f, freshIds) {
+  const isTransfer = e => e.category === FIN_TRANSFER_LABEL || !!e.transferGroup;
+  const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+  const near = (a, b) => days(a.date, b.date) <= 3;
+  const free = e => !(e.allocations || []).length && !(e.splits || []).length && !e.loanId;
+  const blank = e => e.source === "import" && !e.category && !e.noMatch && !e.notTransfer && free(e);
+  const nearest = (e, list) => list.sort((a, b) => (a.amount !== e.amount) - (b.amount !== e.amount) || days(a.date, e.date) - days(b.date, e.date))[0];
+  // 轉出那邊對帳單的扣款可能已含跨行手續費（例如扣 10,010、對方收到 10,000），差額剛好是手續費也算同一筆
+  const feeGap = (a, b) => {
+    const [out, inn] = a.type === "expense" ? [a, b] : [b, a];
+    const fee = Number(f.accounts.find(x => x.id === out.accountId)?.crossBankFee) || 0;
+    return fee > 0 && out.source === "import" && !out.fee && out.amount - inn.amount === fee ? { out, fee } : null;
+  };
+  const join = (x, group) => {
+    if (!isTransfer(x)) x.autoTransfer = true;
+    Object.assign(x, { transferGroup: group, category: FIN_TRANSFER_LABEL, noMatch: true });
+  };
+  const groups = {};
+  const real = f.ledger.filter(e => !e.autoMirror);
+  real.forEach(e => {
+    if (!isTransfer(e)) return;
+    if (!e.transferGroup) e.transferGroup = "tg-" + e.id;
+    (groups[e.transferGroup] = groups[e.transferGroup] || []).push(e);
+  });
+  const single = e => isTransfer(e) && groups[e.transferGroup].length === 1;
+  const removed = new Set();
+
+  // 剛匯入的那筆，之前已經手動登錄過同一筆轉帳：用對帳單的取代手動的，避免扣（加）兩次
+  real.filter(x => freshIds.has(x.id) && (single(x) || blank(x))).forEach(x => {
+    const target = transferTarget(x, f);
+    const m = nearest(x, real.filter(m => m.source === "manual" && !m.importBatch && !removed.has(m.id) && isTransfer(m) && groups[m.transferGroup].length === 2
+      && m.accountId === x.accountId && m.type === x.type && m.amount === x.amount && near(m, x)
+      && (!target || groups[m.transferGroup].some(o => o.accountId === target.id))));
+    if (!m) return;
+    const group = groups[m.transferGroup];
+    if (x.transferGroup) delete groups[x.transferGroup];
+    join(x, m.transferGroup);
+    group[group.indexOf(m)] = x;
+    ["no", "content", "note"].forEach(k => { if (!x[k] && m[k]) x[k] = m[k]; });
+    if (!x.counterparty) x.counterparty = m.counterparty;
+    removed.add(m.id);
+  });
+
+  real.filter(e => !removed.has(e.id) && isTransfer(e)).sort((a, b) => a.date.localeCompare(b.date) || (a.seq || 0) - (b.seq || 0)).forEach(e => {
+    if (!single(e)) return;
+    const target = transferTarget(e, f);
+    const cands = real.filter(c => {
+      if (c === e || removed.has(c.id) || c.type === e.type || c.accountId === e.accountId || !near(c, e)) return false;
+      if (target && c.accountId !== target.id) return false;
+      const back = transferTarget(c, f);
+      if (back && back.id !== e.accountId) return false;
+      if (!(single(c) || (target && blank(c)))) return false;
+      return c.amount === e.amount || !!feeGap(c, e);
+    });
+    const c = target ? nearest(e, cands) : cands.length === 1 ? cands[0] : null;
+    if (!c) return;
+    const gap = c.amount !== e.amount && feeGap(c, e);
+    if (gap) { gap.out.amount -= gap.fee; gap.out.fee = gap.fee; }
+    if (c.transferGroup) delete groups[c.transferGroup];
+    join(c, e.transferGroup);
+    groups[e.transferGroup].push(c);
+  });
+
+  // 補上、更新或移除對方帳戶的那一筆
+  const mirrors = {};
+  f.ledger.forEach(e => { if (e.autoMirror) mirrors[e.transferGroup] = e; });
+  let seq = f.ledger.reduce((m, e) => Math.max(m, e.seq || 0), 0);
+  const keep = new Set(), added = [];
+  real.forEach(e => {
+    if (removed.has(e.id) || !single(e)) return;
+    const old = mirrors[e.transferGroup];
+    const target = transferTarget(e, f) || (old && f.accounts.find(a => a.id === old.accountId && a.id !== e.accountId));
+    if (!target) return;   // 看不出是轉到哪個帳戶，不亂補
+    const from = f.accounts.find(a => a.id === e.accountId);
+    const m = old || { id: "mir-" + e.id, seq: ++seq, content: "", note: "", source: "auto", autoMirror: true, transferGroup: e.transferGroup, category: FIN_TRANSFER_LABEL, noMatch: true, allocations: [], fee: 0 };
+    Object.assign(m, { accountId: target.id, date: e.date, type: e.type === "income" ? "expense" : "income", amount: e.amount, mirrorOf: e.id,
+      counterparty: `${e.type === "income" ? "轉入" : "轉自"} ${from ? from.name : ""}`.trim() });
+    keep.add(m.id);
+    if (!old) added.push(m);
+  });
+  f.ledger = f.ledger.filter(e => !removed.has(e.id) && (!e.autoMirror || keep.has(e.id))).concat(added);
 }
 
 // 銀行帳戶代碼：第一銀行 T1、台北富邦 T2，其他銀行帳戶從 T3 往下編（可在銀行帳戶頁修改）
@@ -140,9 +250,9 @@ function assignAccountCodes(f) {
 // 刪掉的號碼也不會再發給新的流水（noCounters 記住每個代碼＋年月發到第幾號）。
 function assignFinanceNumbers(f) {
   assignAccountCodes(f);
-  autoJudgeImported(f);
+  syncTransferPairs(f, autoJudgeImported(f));
   const codes = Object.fromEntries(f.accounts.filter(a => a.code).map(a => [a.id, a.code]));
-  const pending = f.ledger.filter(e => !e.no && codes[e.accountId] && e.date);
+  const pending = f.ledger.filter(e => !e.no && !e.autoMirror && codes[e.accountId] && e.date);
   // 每次存檔都先記下目前發到第幾號，之後刪掉最後一筆也不會被新流水拿去用
   const counters = f.noCounters = f.noCounters || {};
   const key = (code, date) => `${code}|${date.slice(0, 7)}`;
@@ -228,7 +338,7 @@ function syncLinkedContent(f) {
 
 // 拆分明細：
 // 1. 明細編號 = 流水編號-序號（例如 T10932-1），編上就固定，刪掉中間一筆也不會重編、不會再發出去（splitSeq 記到第幾號）
-// 2. 明細有填發票號碼，而且發票登錄剛好有一張同號碼的（支出對進項、收入對銷項）就自動對應；
+// 2. 明細有填發票號碼，而且發票明細剛好有一張同號碼的（支出對進項、收入對銷項）就自動對應；
 //    號碼改了或發票刪了就解除，之後登錄了同號碼的發票也會自動對上
 function finNormInvNo(s) { return String(s || "").toUpperCase().replace(/[\s-]/g, ""); }
 // 統一發票號碼的寫法：兩個英文字＋8 碼數字一律存成大寫、中間不加「-」（AB-12345678 → AB12345678）；其他寫法（收據號碼等）照原樣
@@ -253,7 +363,7 @@ function syncSplitLinks(f) {
       e.splitSeq = max;
     }
     const kind = e.type === "income" ? "sales" : "purchase";
-    // 一次性補正：之前在發票登錄改了類別，對應的拆分明細沒跟著改；以發票的類別、廠商、日期為準補一次
+    // 一次性補正：之前在發票明細改了類別，對應的拆分明細沒跟著改；以發票的類別、廠商、日期為準補一次
     if (!f.splitSyncedV1) splits.forEach(x => {
       const inv = x.invoiceId && invById[x.invoiceId];
       if (!inv) return;
@@ -265,7 +375,7 @@ function syncSplitLinks(f) {
       const k = finNormInvNo(x.number);
       const cur = x.invoiceId && invById[x.invoiceId];
       if (cur && k && cur.kind === kind && finNormInvNo(cur.number) === k) {
-        if (cur.number && x.number !== cur.number) x.number = cur.number;   // 號碼寫法跟發票登錄一致（例如去掉中間的 -）
+        if (cur.number && x.number !== cur.number) x.number = cur.number;   // 號碼寫法跟發票明細一致（例如去掉中間的 -）
         return;
       }
       delete x.invoiceId;
@@ -276,7 +386,7 @@ function syncSplitLinks(f) {
   f.splitSyncedV1 = true;
 }
 // 發票的「支出單號」填了流水編號（例如 T10955），就自動連到那筆流水，不用手動核對。
-// 一筆匯款付很多張發票時，明細都記在發票登錄，流水帳只要一筆。
+// 一筆匯款付很多張發票時，明細都記在發票明細，流水帳只要一筆。
 // - 只處理還沒連結任何流水的發票；支出對進項、收入對銷項；內部轉帳、不支出的不連
 // - 分配金額 = 發票金額和流水還沒交代的金額取小的；流水已經分配滿就先不連
 // - 使用者把自動連上的取消掉（autoLinkedEntry 還在但連結不見了），就記住不再自動連（autoLinkSkip），
@@ -315,7 +425,7 @@ function autoLinkByExpenseNo(f) {
   });
 }
 // 付款方式「自動扣款」的進項發票：銀行會自己扣款，流水帳裡會有一筆同金額的支出。
-// 找得到唯一一筆就自動連上，發票登錄的「流水編號」就會顯示那筆流水的編號。
+// 找得到唯一一筆就自動連上，發票明細的「流水編號」就會顯示那筆流水的編號。
 // 條件：還沒連結的發票；流水是支出、還沒核對任何發票、沒拆分、金額等於發票含稅總額、
 // 扣款日期在發票日期前 10 天到後 60 天內；有好幾筆時，再用廠商名稱（收款方／內容／銀行摘要）挑，還是不只一筆就不連。
 // 使用者把自動連上的取消掉，就記住那筆流水（autoDebitSkip），之後不會再自動連回去。

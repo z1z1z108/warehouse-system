@@ -1,5 +1,5 @@
 // ============================================================
-// 發票匯入（發票登錄＝進項、應收帳款＝銷項）：從 Excel／CSV 檔案或直接貼上表格
+// 發票匯入（發票明細＝進項、應收帳款＝銷項）：從 Excel／CSV 檔案或直接貼上表格
 // 流程：讀入表格 → 自動對應欄位（可手動調整）→ 預覽並檢查 → 勾選匯入 → 可復原這次匯入
 // 讀檔、日期、金額解析沿用 finance-bank.js 的 finReadImportFile、finParseCSVText、finParseDateCell、finParseAmountCell
 // ============================================================
@@ -503,7 +503,7 @@ function finBindAcctPaste() {
 // - 支出：金額＝明細合計（「手續費」明細不算，記到流水的手續費欄，加上手續費欄的金額）
 // - 支出明細有發票號碼、收據、未打統編等憑證文字，或一筆匯款有多列明細時，每列登錄成一張進項發票，
 //   支出單號填匯款編號 → 自動連到這筆流水（data.js autoLinkByExpenseNo）
-// - 發票登錄已經有同號碼的發票就不重建；還沒填支出單號、也還沒連結的會補上，一起連結
+// - 發票明細已經有同號碼的發票就不重建；還沒填支出單號、也還沒連結的會補上，一起連結
 // - 流水帳已經有同編號的流水不重建；同帳戶、同日期、同金額的流水視為可能重複，預設不匯入
 let finLedImport = { open: false, text: "", year: String(new Date().getFullYear()), accountId: "", groups: null, msg: "", last: null, onlyCat: true };
 
@@ -577,7 +577,7 @@ function finLedImportPlan(groups, defaultAccountId, onlyCat) {
     const catChange = existing && entry.category && entry.category !== (existing.category || "") && !finIsTransfer(existing) ? { from: existing.category || "", to: entry.category } : null;
     const fills = existing ? ["counterparty", "content"].filter(k => !existing[k] && entry[k]) : [];
     const amountDiff = existing && existing.amount !== amount ? existing.amount : null;
-    const dup = !existing && db.finance.ledger.find(e => e.accountId === accountId && e.date === g.date && e.amount === amount && e.type === type);
+    const dup = !existing && db.finance.ledger.find(e => !e.autoMirror && e.accountId === accountId && e.date === g.date && e.amount === amount && e.type === type);
     // 要登錄的發票（只有支出）
     const invRows = type === "expense" && !xfer ? items.filter(r => r.out && (r.inv || multi)).map(r => {
       const v = r.inv;
@@ -626,7 +626,7 @@ function finRenderLedImport() {
     <label class="flex items-start gap-2 text-sm mt-3 cursor-pointer">
       <input type="checkbox" id="li-only-cat" class="mt-1" ${st.onlyCat ? "checked" : ""}/>
       <span>只調整流水帳已有的流水（不新增流水、不登錄發票）
-        <span class="block text-xs text-slate-500">取消勾選就會整批匯入：流水帳沒有的匯款會新增一筆並沿用原本的編號，有發票號碼的明細登錄到發票登錄並自動連結，「手續費」明細記到流水的手續費欄。</span></span>
+        <span class="block text-xs text-slate-500">取消勾選就會整批匯入：流水帳沒有的匯款會新增一筆並沿用原本的編號，有發票號碼的明細登錄到發票明細並自動連結，「手續費」明細記到流水的手續費欄。</span></span>
     </label>
     <div class="flex flex-wrap items-end gap-3 mt-3">
       <label class="text-xs text-slate-500">日期年份
@@ -775,13 +775,13 @@ function finBindLedImport() {
 }
 
 // ============================================================
-// 匯入資料（獨立的工作頁面）：所有匯入功能都放這裡，不放在發票登錄、流水帳、應收帳款的畫面裡
+// 匯入資料（獨立的工作頁面）：所有匯入功能都放這裡，不放在發票明細、流水帳、應收帳款的畫面裡
 // ============================================================
 let finImportTab = "bank";
 const FIN_IMPORT_TABS = [
   { id: "bank", label: "銀行對帳單", hint: "匯入銀行下載的對帳單檔案，每一筆變成流水帳的一筆流水" },
   { id: "ledrec", label: "帳戶紀錄 → 流水帳", hint: "貼上公司原本的帳戶紀錄：調整已有流水的項目類別，或整批匯入流水和發票" },
-  { id: "invrec", label: "帳戶紀錄 → 發票登錄", hint: "貼上一筆匯款付很多張發票的帳戶紀錄，每列登錄成一張發票並自動連到那筆流水" },
+  { id: "invrec", label: "帳戶紀錄 → 發票明細", hint: "貼上一筆匯款付很多張發票的帳戶紀錄，每列登錄成一張發票並自動連到那筆流水" },
   { id: "purchase", label: "進項發票", hint: "匯入廠商開給我們的發票（Excel／CSV／直接貼上）" },
   { id: "sales", label: "銷項發票（應收帳款）", hint: "匯入開給客戶的發票（Excel／CSV／直接貼上）" },
 ];

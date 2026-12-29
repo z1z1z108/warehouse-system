@@ -53,7 +53,8 @@ function finJudgeManual({ accountId, type, party, content, category }) {
   if (!account) return { kind: "none", fee: 0 };
   const byNumber = judgeBankTransfer(`${party} ${content}`, type, account, accounts);
   if (byNumber.kind === "transfer") return byNumber;
-  const named = party && accounts.find(a => a.id !== accountId && a.name && party.includes(a.name));
+  // 「富邦銀行」「富邦」也認得是「台北富邦」這個帳戶
+  const named = party && (accounts.find(a => a.id !== accountId && a.name && party.includes(a.name)) || accountByBankName(party, accounts, accountId));
   if (named && !category) return { kind: "transfer", fee: 0, target: named };
   if (type !== "expense" || !party) return { kind: "none", fee: 0 };
   if (byNumber.kind === "same" || (account.name && party.includes(account.name))) return { kind: "same", fee: 0 };
@@ -102,7 +103,7 @@ function finSyncCategories(entries, source, onlyInvoiceId) {
   }
 }
 
-// 流水沒有發票號碼（收據、沒有號碼的單據）：在發票登錄建一筆收據／其他憑證，金額是流水還沒交代的部分，直接連到這筆流水。
+// 流水沒有發票號碼（收據、沒有號碼的單據）：在發票明細建一筆收據／其他憑證，金額是流水還沒交代的部分，直接連到這筆流水。
 // 收款方→開立廠商、類別、內容→品項都從流水帶入；支出單號是流水編號；不算稅（收據、其他）
 function finLedgerAddVoucher(e, voucherType) {
   const rest = e.amount - finEntryAllocated(e) - finEntrySplitTotal(e);
@@ -141,7 +142,7 @@ function finLinkInvoiceByNumber(e, raw) {
   const pool = db.finance.invoices.filter(i => i.kind === kind && i.number);
   const exact = pool.filter(i => norm(i.number) === key);
   const cands = exact.length ? exact : (key.length >= 3 ? pool.filter(i => norm(i.number).includes(key)) : []);
-  if (!cands.length) return alert(`找不到發票「${raw}」。請確認號碼，或先到發票登錄登錄這張發票。`);
+  if (!cands.length) return alert(`找不到發票「${raw}」。請確認號碼，或先到發票明細登錄這張發票。`);
   if (cands.length > 1) {
     // 同一個關鍵字有多張，到核對頁讓使用者挑
     finInitReconDraft(e);
@@ -216,19 +217,23 @@ function finAccountBalance(acc) {
   db.finance.ledger.forEach(e => { if (e.accountId === acc.id) bal += (e.type === "income" ? e.amount : -e.amount) - (e.fee || 0); });
   return bal;
 }
+// 自動補記的轉帳：對方帳戶那一筆的流水編號
+function finMirrorSourceNo(m) { return (db.finance.ledger.find(e => e.id === m.mirrorOf) || {}).no || ""; }
 // 最後一筆流水若帶有對帳單餘額，就拿來和系統算出的餘額比對，用來檢查匯入有沒有漏筆
 function finAccountStatementCheck(acc) {
   const es = db.finance.ledger.filter(e => e.accountId === acc.id).sort((a, b) => a.date.localeCompare(b.date) || (a.seq || 0) - (b.seq || 0));
-  const last = es[es.length - 1];
-  if (!last || last.balance == null || last.balance === "") return null;
-  return { stmt: Number(last.balance), diff: Number(last.balance) - finAccountBalance(acc) };
+  // 比到最後一筆有對帳單餘額的流水為止；之後才發生的（手動登錄、自動補的轉帳）還沒出現在對帳單上，不列入比對
+  const has = e => e.balance != null && e.balance !== "";
+  let bal = Number(acc.openingBalance) || 0, at = 0, last = null;
+  es.forEach(e => { bal += (e.type === "income" ? e.amount : -e.amount) - (e.fee || 0); if (has(e)) { last = e; at = bal; } });
+  return last ? { stmt: Number(last.balance), diff: Number(last.balance) - at } : null;
 }
 function finGuessClient(e) {
   const hay = `${e.counterparty || ""} ${e.ref || ""} ${e.note || ""}`;
   return finClients().find(c => { const s = finShortName(c.name); return s && hay.includes(s); })?.id || "";
 }
 function finCategoryList(type) { return type === "income" ? FIN_INCOME_CATEGORIES : FIN_EXPENSE_CATEGORIES; }
-// 類別下拉選單：支出和發票登錄的支出項目同一份清單；已存的舊類別不在清單時仍保留顯示，不會被洗掉
+// 類別下拉選單：支出和發票明細的支出項目同一份清單；已存的舊類別不在清單時仍保留顯示，不會被洗掉
 function finCategoryOptions(type, selected, blankLabel = "未分類") {
   const list = finCategoryList(type);
   const old = selected && !list.includes(selected) ? `<option value="${finEsc(selected)}" selected>${finEsc(selected)}（舊項目）</option>` : "";
@@ -480,7 +485,7 @@ function finFilteredLedger(ctx, skipColumnFilters) {
   }
   if (f.recon) rows = rows.filter(e => finReconStatus(e, ctx).code === f.recon);
   if (skipColumnFilters) return rows;
-  // 欄位篩選（點欄位標題旁的 ▼，和發票登錄同一套）
+  // 欄位篩選（點欄位標題旁的 ▼，和發票明細同一套）
   const cf = finLedColFilter;
   const has = (text, query) => !query.trim() || String(text || "").toLowerCase().includes(query.trim().toLowerCase());
   const inList = (value, selected) => !selected.length || selected.includes(encodeURIComponent(value));
@@ -645,7 +650,7 @@ function finRenderLedger() {
     <p id="led-msg" class="text-xs hidden mt-2"></p>
 
     <details class="mt-4 border-t pt-3">
-      <summary class="fold-summary text-sm text-slate-600 cursor-pointer">帳戶間轉帳（自己的帳戶互轉，不算收入／支出）</summary>
+      <summary class="fold-summary text-sm text-slate-600 cursor-pointer">帳戶間轉帳（自己的帳戶互轉，不算收入／支出；轉出帳戶餘額減少、轉入帳戶餘額增加）</summary>
       <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mt-3 items-end">
         <div><label class="text-xs text-slate-500">日期</label><input id="tr-date" type="date" value="${todayISO()}" class="w-full border rounded-lg px-3 py-2 text-sm mt-1"/></div>
         <div><label class="text-xs text-slate-500">轉出帳戶</label><select id="tr-from" class="w-full border rounded-lg px-3 py-2 text-sm mt-1">${accounts.map(a => `<option value="${finEsc(a.id)}">${finEsc(a.name)}</option>`).join("")}</select></div>
@@ -659,24 +664,24 @@ function finRenderLedger() {
 
   <div class="bg-white rounded-xl shadow-sm p-4 mb-3">
     <div class="grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
-      <div>
+      <div class="ff ff-account ${f.account ? "ff-on" : ""}">
         <label class="text-xs text-slate-500">帳戶</label>
         <select id="led-f-account" class="w-full border rounded-lg px-3 py-1.5 text-sm mt-1"><option value="">全部帳戶</option>${accounts.map(a => `<option value="${finEsc(a.id)}" ${f.account === a.id ? "selected" : ""}>${finEsc(a.name)}</option>`).join("")}</select>
       </div>
-      <div>
+      <div class="ff ff-type ${f.type ? "ff-on" : ""}">
         <label class="text-xs text-slate-500">銷項／進項</label>
         <select id="led-f-type" class="w-full border rounded-lg px-3 py-1.5 text-sm mt-1">
           <option value="">全部</option><option value="expense" ${f.type === "expense" ? "selected" : ""}>銷項（支出）</option><option value="income" ${f.type === "income" ? "selected" : ""}>進項（收入）</option>
         </select>
       </div>
-      <div>
+      <div class="ff ff-category ${f.category ? "ff-on" : ""}">
         <label class="text-xs text-slate-500">類別</label>
         <select id="led-f-category" class="w-full border rounded-lg px-3 py-1.5 text-sm mt-1">
           <option value="">全部</option><option value="__none__" ${f.category === "__none__" ? "selected" : ""}>（未分類）</option>
           ${finCategoryGroupOptions(f.category, categories)}
         </select>
       </div>
-      <div>
+      <div class="ff ff-recon ${f.recon ? "ff-on" : ""}">
         <label class="text-xs text-slate-500">核對狀態</label>
         <select id="led-f-recon" class="w-full border rounded-lg px-3 py-1.5 text-sm mt-1">${reconOptions.map(([v, t]) => `<option value="${v}" ${f.recon === v ? "selected" : ""}>${t}</option>`).join("")}</select>
       </div>
@@ -725,9 +730,9 @@ function finRenderLedger() {
   </div>
   <div class="bg-white rounded-xl shadow-sm overflow-x-auto" style="${String(colMenu.id || "").startsWith("fled:") ? "min-height: 340px;" : ""}">
     ${(() => {
-      // 欄寬固定（px）：勾選、編號、日期、類別、內容、發票號碼、銷項、進項、互匯、手續費、備註、收款方、核對、操作
-      const w = [44, 130, 84, 180, 230, 150, 116, 116, 116, 84, 150, 140, 120, 210];
-      return `<table class="grid-table ledger-table fixed-table w-full" style="min-width: ${w.reduce((s, x) => s + x, 0)}px"><colgroup>${w.map(x => `<col style="width:${x}px">`).join("")}</colgroup>`;
+      // 欄寬依比例分配，整張表放進視窗：勾選、編號、日期、類別、內容、發票號碼、銷項、進項、互匯、手續費、備註、收款方、核對、操作
+      const w = [28, 86, 64, 140, 130, 120, 80, 80, 74, 48, 92, 104, 72, 78];
+      return `<table class="grid-table ledger-table fixed-table w-full" style="min-width: 1040px"><colgroup>${w.map(x => `<col style="width:${(x / w.reduce((s, y) => s + y, 0) * 100).toFixed(3)}%">`).join("")}</colgroup>`;
     })()}
       <thead class="bg-slate-100 text-slate-600 text-left">
         <tr><th class="px-3 py-2"><input type="checkbox" id="led-sel-all" ${allSelected ? "checked" : ""}/></th>
@@ -752,7 +757,7 @@ function finRenderLedger() {
           return monthHead + `
           <tr class="data-row ${!e.category && !transfer ? "row-warn" : ""} ${isEdit ? "row-editing" : ""}" data-row-id="${finEsc(e.id)}">
             <td class="px-3 py-2"><input type="checkbox" class="led-sel" data-id="${finEsc(e.id)}" ${finLedgerSel.has(e.id) ? "checked" : ""}/></td>
-            <td class="px-3 py-2 whitespace-nowrap"><div class="font-mono">${finEsc(e.no) || `<span class="text-slate-300">-</span>`}</div>${f.account ? "" : `<div class="text-[11px] text-slate-400">${finEsc(finAccountName(e.accountId))}</div>`}</td>
+            <td class="px-3 py-2 whitespace-nowrap"><div class="font-mono">${e.autoMirror ? `<span class="text-xs text-slate-500 font-sans" title="系統依對方帳戶的轉帳自動補上，匯入這個帳戶的對帳單後會換成真正的那筆">自動補記${finMirrorSourceNo(e) ? `<br>${finEsc(finMirrorSourceNo(e))}` : ""}</span>` : finEsc(e.no) || `<span class="text-slate-300">-</span>`}</div>${f.account ? "" : `<div class="text-[11px] text-slate-400">${finEsc(finAccountName(e.accountId))}</div>`}</td>
             <td class="px-3 py-2 text-slate-500 whitespace-nowrap" title="${finEsc(e.date)}">${finEsc(finShortDate(e.date))}</td>
             <td class="px-3 py-2">${transfer ? `<span class="text-slate-500">${finEsc(e.category)}</span>` : `<select class="led-cat-input border rounded-lg px-2 py-1 text-sm w-40 ${e.category ? "" : "border-amber-300"}" data-id="${finEsc(e.id)}" aria-label="類別">${finCategoryOptions(e.type, e.category)}</select>`}</td>
             <td class="px-3 py-2">
@@ -765,19 +770,19 @@ function finRenderLedger() {
                   <button type="button" data-id="${finEsc(e.id)}" class="led-recon-btn text-left font-mono ${a.auto ? "text-blue-600" : "text-slate-500"} hover:underline" title="${a.auto ? "系統自動核對" : "手動連結"}（${finMoney(a.amount)}），點了開啟核對">${finEsc(invById[a.invoiceId].number) || /* 沒有號碼的收據／其他憑證：顯示憑證類別和品項，看得出是哪一張 */ `<span class="font-sans">${finEsc(invById[a.invoiceId].voucherType || "無號碼")}：${finEsc(String(((invById[a.invoiceId].items || [])[0] || {}).name || invById[a.invoiceId].category || "").slice(0, 12))}</span>`}</button>
                   <button type="button" data-id="${finEsc(e.id)}" data-inv="${finEsc(a.invoiceId)}" class="led-inv-unlink text-slate-300 hover:text-rose-500 px-1" title="取消連結這張發票" aria-label="取消連結發票 ${finEsc(invById[a.invoiceId].number)}">✕</button>
                 </div>`).join("")}
-              ${/* 拆分明細裡的發票號碼也列在這裡，拆分收起來時也看得到；對應到發票登錄的用藍字，點了到發票登錄看那張 */
+              ${/* 拆分明細裡的發票號碼也列在這裡，拆分收起來時也看得到；對應到發票明細的用藍字，點了到發票明細看那張 */
                 splits.filter(x => x.number).map(x => {
                   const inv = x.invoiceId && invById[x.invoiceId];
                   const tag = `<span class="text-[10px] text-slate-400 border border-slate-200 rounded px-1 ml-1" title="拆分明細 ${finEsc(x.no || "")}">拆</span>`;
                   return `<div class="flex items-center whitespace-nowrap">${inv
-                    ? `<button type="button" data-inv="${finEsc(inv.id)}" class="sp-inv-link text-left font-mono text-blue-600 hover:underline" title="拆分明細 ${finEsc(x.no || "")}，已對應發票登錄（${finMoney(x.amount)}），點了查看這張發票">${finEsc(x.number)}</button>`
-                    : `<span class="font-mono text-slate-500" title="拆分明細 ${finEsc(x.no || "")}（${finMoney(x.amount)}），發票登錄找不到這個號碼">${finEsc(x.number)}</span>`}${tag}</div>`;
+                    ? `<button type="button" data-inv="${finEsc(inv.id)}" class="sp-inv-link text-left font-mono text-blue-600 hover:underline" title="拆分明細 ${finEsc(x.no || "")}，已對應發票明細（${finMoney(x.amount)}），點了查看這張發票">${finEsc(x.number)}</button>`
+                    : `<span class="font-mono text-slate-500" title="拆分明細 ${finEsc(x.no || "")}（${finMoney(x.amount)}），發票明細找不到這個號碼">${finEsc(x.number)}</span>`}${tag}</div>`;
                 }).join("")}
               </div>
               ${/* 不需核對、貸款扣款的流水不用 KEY 發票號碼 */ !transfer && rs.code !== "nomatch" && rs.code !== "loan" && finEntryCap(e) - finEntryAllocated(e) - finEntrySplitTotal(e) > 0
                 ? (nums.length && !finLedgerInvAdding.has(e.id)
                   ? `<button type="button" data-id="${finEsc(e.id)}" class="led-inv-add text-xs text-blue-600 hover:underline mt-1 whitespace-nowrap">＋ 新增發票號碼</button>`
-                  : `<input class="led-inv-input border rounded px-2 py-1 text-sm w-full ${nums.length ? "mt-1" : ""} font-mono" list="${e.type === "income" ? "led-inv-sales" : "led-inv-purchase"}" data-id="${finEsc(e.id)}" autocomplete="off" aria-label="輸入發票號碼" placeholder="KEY 發票號碼後按 Enter"/>`)
+                  : `<input class="led-inv-input border rounded px-2 py-1 text-sm w-full ${nums.length ? "mt-1" : ""} font-mono" list="${e.type === "income" ? "led-inv-sales" : "led-inv-purchase"}" data-id="${finEsc(e.id)}" autocomplete="off" aria-label="輸入發票號碼" title="KEY 發票號碼後按 Enter" placeholder="KEY 發票號碼"/>`)
                   + `<button type="button" data-id="${finEsc(e.id)}" class="led-noinv-btn block text-xs text-slate-500 hover:text-slate-800 hover:underline mt-1 whitespace-nowrap" title="收據、沒有號碼的單據，或根本不需要發票（手續費、薪資…）">沒有發票？</button>`
                 : ""}
             </td>
@@ -793,9 +798,9 @@ function finRenderLedger() {
             <td class="px-3 py-2">${finEsc(e.counterparty) || ""}</td>
             <td class="px-3 py-2">${finReconBadge(rs)}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap sticky right-0 bg-white border-l">
-              ${e.autoTransfer ? `<button data-id="${finEsc(e.id)}" class="led-untransfer-btn text-blue-600 hover:underline text-xs mr-2" title="這筆不是內部轉帳時，改回一般流水">改為一般流水</button>` : ""}
+              <div class="row-actions two">${e.autoTransfer ? `<button data-id="${finEsc(e.id)}" class="wide led-untransfer-btn text-blue-600 hover:underline text-xs mr-2" title="這筆不是內部轉帳時，改回一般流水">改為一般流水</button>` : ""}
               ${transfer ? "" : `<button data-id="${finEsc(e.id)}" class="led-recon-btn text-blue-600 hover:underline text-xs mr-2" title="連結發票或貸款">核對</button>${e.type === "expense" ? `<button data-id="${finEsc(e.id)}" class="led-split-btn text-blue-600 hover:underline text-xs mr-2">拆分</button>` : ""}<button data-id="${finEsc(e.id)}" class="led-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button>`}
-              <button data-id="${finEsc(e.id)}" class="led-del-btn text-rose-500 hover:underline text-xs">刪除</button>
+              ${e.autoMirror ? `<span class="wide text-xs text-slate-500" title="要修改或刪除，請到對方帳戶的那一筆">跟著 ${finEsc(finMirrorSourceNo(e) || "對方帳戶")}</span>` : `<button data-id="${finEsc(e.id)}" class="led-del-btn text-rose-500 hover:underline text-xs">刪除</button>`}</div>
             </td>
           </tr>
           ${editRow}`; }).join("") || `<tr><td colspan="14" class="px-4 py-8 text-center text-slate-400">沒有符合條件的流水</td></tr>`}
@@ -860,7 +865,7 @@ function finBindLedger() {
     const ids = finLedgerDraft.invIds = finLedgerDraft.invIds || [];
     const st = finSettlement();
     const exact = db.finance.invoices.filter(i => i.kind === kind && finNormInvNo(i.number) === key);
-    if (!exact.length) return fail(`找不到${kind === "sales" ? "銷項" : "進項"}發票「${raw}」。請確認號碼，或先到${kind === "sales" ? "應收帳款" : "發票登錄"}登錄這張發票。`);
+    if (!exact.length) return fail(`找不到${kind === "sales" ? "銷項" : "進項"}發票「${raw}」。請確認號碼，或先到${kind === "sales" ? "應收帳款" : "發票明細"}登錄這張發票。`);
     const pick = exact.find(i => !ids.includes(i.id) && st[i.id].linkRemaining > 0);
     if (!pick && exact.some(i => ids.includes(i.id))) return fail(`發票「${raw}」已經加入了`);
     if (!pick) {
@@ -897,7 +902,7 @@ function finBindLedger() {
     $("led-fee").disabled = isTransfer;
     if (isTransfer) $("led-fee").value = "";
     else if (!feeTouched) $("led-fee").value = j.fee || "";
-    const text = isTransfer ? `判定為公司內部轉帳（${j.target.name}）：會記到「互匯未實際扣」，不收手續費。如果其實是繳貸款，請選項目類別。`
+    const text = isTransfer ? `判定為公司內部轉帳（${j.target.name}）：會記到「互匯未實際扣」，${$("led-type").value === "income" ? "這個帳戶餘額增加、對方帳戶減少" : "這個帳戶餘額減少、對方帳戶增加"}，不收手續費。如果其實是繳貸款，請選項目類別。`
       : j.kind === "cross" ? `判定為跨行匯款：手續費 ${finMoney(j.fee)} 元，可以修改。`
       : j.kind === "same" ? "判定為同行匯款：沒有手續費。" : "";
     hint.textContent = text;
@@ -1080,7 +1085,7 @@ function finBindLedger() {
   document.querySelectorAll(".led-inv-add").forEach(b => {
     b.onclick = () => { finLedgerInvAdding.add(b.dataset.id); finLedgerInvFocus = b.dataset.id; finRenderKeepScroll(); };
   });
-  // 沒有發票號碼時的處理：登錄成收據／其他憑證（會出現在發票登錄並連到這筆流水），或標記不需核對並寫原因
+  // 沒有發票號碼時的處理：登錄成收據／其他憑證（會出現在發票明細並連到這筆流水），或標記不需核對並寫原因
   document.querySelectorAll(".led-noinv-btn").forEach(b => {
     b.onclick = () => {
       const e = db.finance.ledger.find(x => x.id === b.dataset.id);
@@ -1099,8 +1104,8 @@ function finBindLedger() {
         finRenderKeepScroll();
       }) });
       appChoice(`${e.no || e.date} 還有 ${finMoney(rest)} 沒有對到發票，要怎麼處理？\n\n`
-        + (e.type === "expense" ? "・收據／其他憑證：在發票登錄建一筆沒有號碼的單據（金額 " + finMoney(rest) + "），自動連到這筆流水，之後在發票登錄可以補資料。\n" : "")
-        + "・不需核對：例如手續費、薪資、稅款，不會出現在發票登錄，核對狀態顯示「不需核對」和原因。", choices);
+        + (e.type === "expense" ? "・收據／其他憑證：在發票明細建一筆沒有號碼的單據（金額 " + finMoney(rest) + "），自動連到這筆流水，之後在發票明細可以補資料。\n" : "")
+        + "・不需核對：例如手續費、薪資、稅款，不會出現在發票明細，核對狀態顯示「不需核對」和原因。", choices);
     };
   });
   document.querySelectorAll(".led-inv-unlink").forEach(b => {
@@ -1119,14 +1124,17 @@ function finBindLedger() {
     b.onclick = () => {
       const e = db.finance.ledger.find(x => x.id === b.dataset.id);
       if (!e) return;
-      delete e.transferGroup; delete e.autoTransfer; delete e.noMatch; delete e.noMatchReason;
-      e.category = "";
+      // 自動補在對方帳戶的那筆會在存檔時一起移除；對方是真的流水時，也一起改回一般流水
+      db.finance.ledger.filter(x => !x.autoMirror && (x === e || (e.transferGroup && x.transferGroup === e.transferGroup))).forEach(x => {
+        delete x.transferGroup; delete x.autoTransfer; delete x.noMatch; delete x.noMatchReason;
+        x.category = ""; x.notTransfer = true;
+      });
       saveDB(db); finRenderKeepScroll();
     };
   });
   document.querySelectorAll(".led-split-btn").forEach(b => { b.onclick = () => { finSplitDraft = null; navigateTo({ page: "fin-entry-split", finEntryId: b.dataset.id }); }; });
   document.querySelectorAll(".led-unsplit-btn").forEach(b => { b.onclick = () => { const e = db.finance.ledger.find(x => x.id === b.dataset.id); if (e) finDeleteSplits(e, () => finRenderKeepScroll()); }; });
-  // 拆分明細裡對應到的發票：到發票登錄（銷項到應收帳款）只列出那張發票並展開
+  // 拆分明細裡對應到的發票：到發票明細（銷項到應收帳款）只列出那張發票並展開
   document.querySelectorAll(".sp-inv-link").forEach(b => { b.onclick = () => finShowInvoice(b.dataset.inv); });
   // 編輯：在清單那一列下方展開表單（再按一次收起）
   document.querySelectorAll(".led-edit-btn").forEach(b => { b.onclick = () => {
@@ -1233,13 +1241,13 @@ function finSplitBlankRow(e, prev) {
   return { date: prev?.date || e.date || "", voucherType: prev?.voucherType || FIN_VOUCHER_TYPES[0], number: "", vendor: "", payee: "",
     category: prev?.category || e.category || "", project: prev?.project || "", item: "", net: "", tax: "", amount: "", note: "", taxTouched: false };
 }
-// 拆分明細的發票號碼：對應到發票登錄的用藍字（點了到發票登錄看那張發票），找不到的用灰字
+// 拆分明細的發票號碼：對應到發票明細的用藍字（點了到發票明細看那張發票），找不到的用灰字
 function finSplitInvCell(x, r) {
   if (!r.number) return `<span class="text-slate-300">-</span>`;
   const inv = x.invoiceId && db.finance.invoices.find(i => i.id === x.invoiceId);
-  // 已對應到發票登錄的，顯示發票登錄上的號碼（那邊改了號碼格式，這裡也跟著一樣）
-  if (inv) return `<button type="button" data-inv="${finEsc(inv.id)}" class="sp-inv-link text-blue-600 hover:underline" title="已自動對應發票登錄，點了查看這張發票">${finEsc(inv.number || r.number)}</button>`;
-  return `<span class="text-slate-500" title="發票登錄找不到這個號碼（或有多張同號碼），登錄後會自動對應">${finEsc(r.number)}</span>`;
+  // 已對應到發票明細的，顯示發票明細上的號碼（那邊改了號碼格式，這裡也跟著一樣）
+  if (inv) return `<button type="button" data-inv="${finEsc(inv.id)}" class="sp-inv-link text-blue-600 hover:underline" title="已自動對應發票明細，點了查看這張發票">${finEsc(inv.number || r.number)}</button>`;
+  return `<span class="text-slate-500" title="發票明細找不到這個號碼（或有多張同號碼），登錄後會自動對應">${finEsc(r.number)}</span>`;
 }
 // 流水帳清單裡展開的拆分明細：直接用清單本身的欄位排，金額對齊上方流水的金額欄，序對齊勾選欄
 // 欄位對應：勾選→序、匯款編號→明細編號、匯款日期→發票日期、項目類別→類別、內容→品項（下面小字是開立廠商）、
@@ -1404,7 +1412,7 @@ function finRenderEntrySplit() {
     </div>
   </div>
   <div class="bg-white rounded-xl shadow-sm p-5">
-    <p class="text-xs text-slate-500 mb-3">一筆整批匯款可以拆成多張發票、不同廠商或員工。填未稅會自動算 5% 稅額（收據、其他不算稅）；也可以直接填含稅總額。發票號碼 KEY 發票登錄裡有的號碼，會自動帶入發票日期、開立廠商和金額。</p>
+    <p class="text-xs text-slate-500 mb-3">一筆整批匯款可以拆成多張發票、不同廠商或員工。填未稅會自動算 5% 稅額（收據、其他不算稅）；也可以直接填含稅總額。發票號碼 KEY 發票明細裡有的號碼，會自動帶入發票日期、開立廠商和金額。</p>
     <datalist id="sp-vendor-list">${opts(vendors)}</datalist>
     <datalist id="sp-payee-list">${opts(payees)}</datalist>
     <datalist id="sp-project-list">${opts(projects)}</datalist>
@@ -1479,7 +1487,7 @@ function finBindEntrySplit() {
     totals();
   };
   box.oninput = onField;
-  // KEY 發票號碼（打完離開欄位、按 Enter 或從清單選）：發票登錄有這張就帶入發票日期、號碼、開立廠商、金額、憑證類別和類別；
+  // KEY 發票號碼（打完離開欄位、按 Enter 或從清單選）：發票明細有這張就帶入發票日期、號碼、開立廠商、金額、憑證類別和類別；
   // 品項空白時也帶入。收款方、專案、備註不動
   const fillFromInvoice = el => {
     const rowEl = el.closest(".sp-row");
@@ -1487,7 +1495,7 @@ function finBindEntrySplit() {
     const key = finNormInvNo(el.value);
     if (!key) return;
     const inv = db.finance.invoices.find(i => i.kind === "purchase" && finNormInvNo(i.number) === key);
-    if (!inv) return showMsg("sp-msg", `發票登錄找不到「${el.value.trim()}」，金額等資料請自己填`, true);
+    if (!inv) return showMsg("sp-msg", `發票明細找不到「${el.value.trim()}」，金額等資料請自己填`, true);
     const items = (inv.items || []).map(it => String(it.name || "").trim()).filter(Boolean).join("、");
     Object.assign(r, {
       number: inv.number, date: inv.date || r.date, vendor: inv.vendor || r.vendor,
@@ -1564,7 +1572,7 @@ function finBindEntrySplit() {
     const prevSplits = e.splits || [];
     const commit = finalSplits => {
       if (finalSplits.length) { e.splits = finalSplits; finLedgerExpanded.add(e.id); } else delete e.splits;
-      // 已經對應到發票登錄的拆分明細，這次自己改了類別，發票的類別也跟著改，兩邊保持一致
+      // 已經對應到發票明細的拆分明細，這次自己改了類別，發票的類別也跟著改，兩邊保持一致
       finalSplits.forEach(x => {
         const before = prevSplits.find(o => o.id && o.id === x.id);
         if (!before || !before.invoiceId || before.category === x.category || !x.category) return;
@@ -2422,7 +2430,7 @@ function finRenumberPlan(accountId, month) {
   if (!acct || !acct.code) return { error: "這個帳戶還沒有帳戶代碼，請先到「銀行帳戶」設定代碼。" };
   const mm = month.slice(5, 7);
   const prefix = acct.code + mm;
-  const group = f.ledger.filter(e => e.accountId === accountId && finMonthOf(e.date) === month)
+  const group = f.ledger.filter(e => !e.autoMirror && e.accountId === accountId && finMonthOf(e.date) === month)
     .sort((a, b) => a.date.localeCompare(b.date) || (a.no || "").localeCompare(b.no || "", "en", { numeric: true }) || (a.seq || 0) - (b.seq || 0));
   if (!group.length) return { error: `${acct.name} ${month} 沒有流水。` };
   const ids = new Set(group.map(e => e.id));
@@ -2474,7 +2482,7 @@ function finLedgerGroupHtml(e, o) {
     ? `<td class="px-3 py-1.5 text-right font-semibold whitespace-nowrap text-rose-600">${finMoney(amt)}</td><td class="px-3 py-1.5"></td><td class="px-3 py-1.5"></td>`
     : `<td class="px-3 py-1.5"></td><td class="px-3 py-1.5 text-right font-semibold whitespace-nowrap text-emerald-600">${finMoney(amt)}</td><td class="px-3 py-1.5"></td>`;
   const invInput = () => rs.code === "nomatch" || rs.code === "loan" ? "" :
-    `<input class="led-inv-input border rounded px-2 py-1 text-sm w-full font-mono" list="${e.type === "income" ? "led-inv-sales" : "led-inv-purchase"}" data-id="${finEsc(e.id)}" autocomplete="off" aria-label="輸入發票號碼" placeholder="KEY 發票號碼後按 Enter"/>`
+    `<input class="led-inv-input border rounded px-2 py-1 text-sm w-full font-mono" list="${e.type === "income" ? "led-inv-sales" : "led-inv-purchase"}" data-id="${finEsc(e.id)}" autocomplete="off" aria-label="輸入發票號碼" title="KEY 發票號碼後按 Enter" placeholder="KEY 發票號碼"/>`
     + `<button type="button" data-id="${finEsc(e.id)}" class="led-noinv-btn block text-xs text-slate-500 hover:text-slate-800 hover:underline mt-1 whitespace-nowrap">沒有發票？</button>`;
   const detail = it => {
     if (it.kind === "split") {
@@ -2525,9 +2533,9 @@ function finLedgerGroupHtml(e, o) {
       ${partB}
       <td class="px-3 py-1.5">${finEsc(payeeOf(it))}</td>
       <td class="px-3 py-1.5">${first ? finReconBadge(rs) : ""}</td>
-      <td class="px-3 py-1.5 text-right whitespace-nowrap sticky right-0 bg-white border-l">${first ? `
-        <button data-id="${finEsc(e.id)}" class="led-recon-btn text-blue-600 hover:underline text-xs mr-2" title="連結發票或貸款">核對</button><button data-id="${finEsc(e.id)}" class="led-split-btn text-blue-600 hover:underline text-xs mr-2">拆分</button><button data-id="${finEsc(e.id)}" class="led-unsplit-btn text-amber-700 hover:underline text-xs mr-2" title="把這筆流水的拆分明細全部刪掉">刪除拆分</button><button data-id="${finEsc(e.id)}" class="led-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button>
-        <button data-id="${finEsc(e.id)}" class="led-del-btn text-rose-500 hover:underline text-xs">刪除</button>` : ""}
+      <td class="px-3 py-1.5 text-right whitespace-nowrap sticky right-0 bg-white border-l">${first ? `<div class="row-actions two">
+        <button data-id="${finEsc(e.id)}" class="led-recon-btn text-blue-600 hover:underline text-xs mr-2" title="連結發票或貸款">核對</button><button data-id="${finEsc(e.id)}" class="led-split-btn text-blue-600 hover:underline text-xs mr-2">拆分</button><button data-id="${finEsc(e.id)}" class="wide led-unsplit-btn text-amber-700 hover:underline text-xs mr-2" title="把這筆流水的拆分明細全部刪掉">刪除拆分</button><button data-id="${finEsc(e.id)}" class="led-edit-btn text-slate-600 hover:underline text-xs mr-2">編輯</button>
+        <button data-id="${finEsc(e.id)}" class="led-del-btn text-rose-500 hover:underline text-xs">刪除</button></div>` : ""}
       </td>
     </tr>`;
   }).join("");
@@ -2539,7 +2547,7 @@ function finDeleteSplits(e, done) {
   const n = (e.splits || []).length;
   if (!n) return;
   const linked = (e.splits || []).filter(x => x.invoiceId).length;
-  appConfirm(`確定要刪除 ${e.no || e.date} 的 ${n} 筆拆分明細嗎？${linked ? `\n其中 ${linked} 筆對應到發票登錄的發票，會一起解除連結。` : ""}\n刪除後這筆流水恢復成一筆，金額不變。`, () => {
+  appConfirm(`確定要刪除 ${e.no || e.date} 的 ${n} 筆拆分明細嗎？${linked ? `\n其中 ${linked} 筆對應到發票明細的發票，會一起解除連結。` : ""}\n刪除後這筆流水恢復成一筆，金額不變。`, () => {
     delete e.splits;
     finLedgerExpanded.delete(e.id);
     saveDB(db);
